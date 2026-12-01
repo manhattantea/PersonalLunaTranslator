@@ -111,6 +111,7 @@ class PhraseBlock:
 class SentenceBreakdown:
     sentence: str
     ruby_html: str = ""
+    tokens: List[WordSegResult] = field(default_factory=list)
     blocks: List[PhraseBlock] = field(default_factory=list)
 
 
@@ -607,6 +608,8 @@ def _snapshot(breakdowns: List[SentenceBreakdown]) -> List[SentenceBreakdown]:
         SentenceBreakdown(
             sentence=sb.sentence,
             ruby_html=sb.ruby_html,
+            # preserve sentence-level tokens across worker snapshots for clickable sentence headers
+            tokens=list(sb.tokens),
             blocks=[replace(b) for b in sb.blocks],
         )
         for sb in breakdowns
@@ -640,6 +643,8 @@ def build_local_preview(
             SentenceBreakdown(
                 sentence=sentence,
                 ruby_html=make_ruby_html(tokens),
+                # attach MeCab tokens so SentenceBreakdownWindow renders clickable word spans in the sentence header
+                tokens=tokens,
                 blocks=blocks,
             )
         )
