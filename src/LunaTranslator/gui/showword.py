@@ -91,7 +91,6 @@ def cishusX():
 
 
 class pastepathEdit(QLineEdit):
-
     def __parseclipboard(self):
         f = NativeUtils.ClipBoard.files
         if f and os.path.isfile(f[0]):
@@ -374,12 +373,12 @@ class AnkiWindow(QWidget):
         savebtn.clicked.connect(self.saveedits)
 
         w = getboxwidget(
-                [
-                    edittemptab,
-                    getboxlayout([revertbtn, savebtn]),
-                ],
-                lc=QVBoxLayout,
-            )
+            [
+                edittemptab,
+                getboxlayout([revertbtn, savebtn]),
+            ],
+            lc=QVBoxLayout,
+        )
         w.layout().setSpacing(0)
         spliter.addWidget(w)
 
@@ -505,8 +504,7 @@ class AnkiWindow(QWidget):
             "croprecord",
             "recordwindow",
         ]
-        baselay.addWidget(
-                HotkeyListTree(gobject.base.settin_ui, ls, doc=False))
+        baselay.addWidget(HotkeyListTree(gobject.base.settin_ui, ls, doc=False))
 
     def creatsetdtab(self, baselay: QVBoxLayout):
         """Fluent 设置页：每项一张单行卡片；自动录音/音频编码为折叠卡。"""
@@ -610,9 +608,7 @@ class AnkiWindow(QWidget):
         items = [
             _card(
                 "端口号",
-                getspinbox(
-                    0, 65536, globalconfig["ankiconnect"], "port", default=8765
-                ),
+                getspinbox(0, 65536, globalconfig["ankiconnect"], "port", default=8765),
             ),
             _card(
                 "ModelName",
@@ -661,9 +657,7 @@ class AnkiWindow(QWidget):
             ),
             _card(
                 "自动截图",
-                getsimpleswitch(
-                    globalconfig["ankiconnect"], "autocrop", default=False
-                ),
+                getsimpleswitch(globalconfig["ankiconnect"], "autocrop", default=False),
             ),
             _card(
                 "截图保存格式",
@@ -678,9 +672,7 @@ class AnkiWindow(QWidget):
             ),
             _card(
                 "例句中加粗单词",
-                getsimpleswitch(
-                    globalconfig["ankiconnect"], "boldword", default=False
-                ),
+                getsimpleswitch(globalconfig["ankiconnect"], "boldword", default=False),
             ),
             _card(
                 "成功添加后关闭窗口",
@@ -795,7 +787,7 @@ class AnkiWindow(QWidget):
         self.recorders: "dict[int, loopbackrecorder]" = {}
         wid = QWidget()
         layout = QVBoxLayout(wid)
-        layout.setContentsMargins(16, 16, 16, 12 )
+        layout.setContentsMargins(16, 16, 16, 12)
         soundbutton = IconButton("fa.music", tips="语音合成")
         soundbutton.clicked.connect(self.langdu)
 
@@ -1155,8 +1147,10 @@ class AnkiWindow(QWidget):
             DeckName = "lunadeck"
         model_htmlfront, model_htmlback, model_css = self.tryloadankitemplates()
         migrate_anki_tags()
-        tags = globalconfig["ankiconnect"].setdefault("tags_2", {}).setdefault(
-            DeckName, []
+        tags = (
+            globalconfig["ankiconnect"]
+            .setdefault("tags_2", {})
+            .setdefault(DeckName, [])
         )
         anki.Deck.create(DeckName)
         fields = static_data["model_fileds"]
@@ -1846,8 +1840,7 @@ class WordViewer(QWidget):
         frame = self._spinner_frames[self._spinner_idx]
         for i, k in enumerate(self.tabks):
             if k in self.streaming:
-                self.tab.setTabText(
-                    i, dynamiccishuname(k) + " " + frame)
+                self.tab.setTabText(i, dynamiccishuname(k) + " " + frame)
 
     def is_dict_streaming(self, k):
         """词典 k 是否仍在流式加载中。"""
@@ -2316,7 +2309,7 @@ function playAudioList(urls) {
 } 
 playAudioList("""
             + "[{}]".format(
-                ",".join('["{}",{}]'.format(_0, _1) for _0, _1, in mdict_play_sound)
+                ",".join('["{}",{}]'.format(_0, _1) for _0, _1 in mdict_play_sound)
             )
             + """);
         </script>"""
@@ -2344,19 +2337,24 @@ class searchwordW(closeashidewindow):
     search_word_in_new_window = pyqtSignal(str)
     ocr_once_signal = pyqtSignal()
 
-    def __init__(self, parent):
+    def __init__(
+        self,
+        parent,
+        geo_key: str = "sw_geo",
+        dict_pref_key: str = "sw_disabled_dicts",
+        title_suffix: str = "",
+    ):
+        # store per-window config keys so phrase/block window and token/word window have independent geometry and dictionary filters
+        self._dict_pref_key = dict_pref_key
+        self._title_suffix = title_suffix
         super(searchwordW, self).__init__(
             parent,
-            posinit=globalconfig.get(
-                "sw_geo", create_centered_rect(500, 500).getRect()
-            ),
-            possave=functools.partial(globalconfig.__setitem__, "sw_geo"),
+            posinit=globalconfig.get(geo_key, create_centered_rect(500, 500).getRect()),
+            possave=functools.partial(globalconfig.__setitem__, geo_key),
         )
         # 必须排队连接：首次查词会触发setupUi（内含WebView2创建的嵌套消息泵），
         # 不能让它在菜单点击/COM事件回调的栈上同步执行
-        self.search_word.connect(
-            self.__search_word, Qt.ConnectionType.QueuedConnection
-        )
+        self.search_word.connect(self.__search_word, Qt.ConnectionType.QueuedConnection)
         self.search_word_in_new_window.connect(self.searchwinnewwindow)
         self.ocr_once_signal.connect(lambda: rangeselct_function(self.ocr_do_function))
         self.__state = 0
@@ -2525,9 +2523,20 @@ class searchwordW(closeashidewindow):
             return self.wordviewer.save_sentence
         return None
 
+    def _disabled_dicts(self) -> set:
+        # return set of dictionary keys disabled specifically for this window instance from globalconfig[self._dict_pref_key]
+
+    def _show_dict_filter_menu(self, *_):
+        # build checkable QMenu listing every active dictionary in globalconfig["cishuvisrank"] that exists in gobject.base.cishus
+        # each action uses dynamiccishuname(k) and is checked when k is NOT in self._disabled_dicts()
+        # when user toggles an action:
+            # update globalconfig[self._dict_pref_key] list (add k if unchecked, remove k if checked) without touching other windows' keys
+            # if self.searchtext.text().strip() is non-empty -> re-run self.search(...) immediately so tabs reflect the new filter
+
     def setupUi(self):
         self.historys = []
         self.setWindowTitle("查词")
+        # if self._title_suffix is non-empty -> append self._title_suffix to window title so the two Look Up Word windows are distinguishable
         self.ankiwindow = AnkiWindow(self)
         self.setWindowIcon(qtawesome.icon("fa.search"))
         ww = QWidget(self)
@@ -2561,6 +2570,7 @@ class searchwordW(closeashidewindow):
         self.searchtext.returnPressed.connect(searchbutton.clicked.emit)
 
         self.searchlayout.addWidget(searchbutton)
+        # add compact filter icon button (fa.filter, tooltip "Window dictionaries") next to searchbutton opening self._show_dict_filter_menu
 
         self.soundbutton = getIconButton(
             icon="fa.music",
@@ -2796,5 +2806,10 @@ class searchwordW(closeashidewindow):
             gobject.base.read_text(self.searchtext.text())
         self.ankiwindow.maybereset(word)
         self.wordviewer.searchword(
-            word, sentence, readydata=readydata, checklangs=checklangs
+            word,
+            sentence,
+            readydata=readydata,
+            # pass this window's independent disabled dictionary set via unuse so the two windows never share dictionary visibility
+            unuse=self._disabled_dicts(),
+            checklangs=checklangs,
         )

@@ -184,6 +184,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._pending_html: Optional[str] = None
         self.status_label: Optional[QLabel] = None
         self.webview: Optional[auto_select_webview] = None
+        # dedicated second Look Up Word window for single tokenized words/kanji (independent position & dictionary filter from main searchwordW)
+        self._token_searchwordW = None
 
         self.getnewsentencesignal.connect(self._on_new_hooked_text)
         self._progress_signal.connect(self._on_worker_progress)
@@ -271,17 +273,25 @@ class SentenceBreakdownWindow(closeashidewindow):
         if text and getattr(gobject, "base", None):
             gobject.base.read_text(text)
 
-    def _js_lookup(self, word: str, sentence: str = "", prototype: str = ""):
+    def _get_token_searchword_window(self):
+        # lazily create and cache dedicated second searchwordW for tokenized word/kanji lookups
+        # if self._token_searchwordW is None and gobject.base.searchwordW exists
+            # instantiate searchwordW(parent=gobject.base.searchwordW.parent(), geo_key="sw_geo_token", dict_pref_key="sw_disabled_dicts_token", title_suffix=" (Word)")
+            # offset initial window position slightly (+40, +40) if sw_geo_token not yet saved so it doesn't sit directly on top of window 1
+        # return self._token_searchwordW
+
+    def _js_lookup(
+        self,
+        word: str,
+        sentence: str = "",
+        prototype: str = "",
+        target: str = "phrase",
+    ):
         use_origin = globalconfig.get("usewordoriginfor", {}).get("searchword", False)
         lookup_word = prototype if (prototype and use_origin) else word
-        if (
-            lookup_word
-            and getattr(gobject, "base", None)
-            and getattr(gobject.base, "searchwordW", None)
-        ):
-            gobject.base.searchwordW.search_word.emit(
-                dict(word=lookup_word, sentence=sentence or None, checklangs=True)
-            )
+        # route target=="token" (single tokenized kanji/word clicks) to dedicated Window 2 (_get_token_searchword_window)
+        # route target=="phrase" (📖 book buttons and 2-click combined block ranges) to primary Window 1 (gobject.base.searchwordW)
+        # emit win.search_word with dict(word=lookup_word, sentence=sentence or None, checklangs=True)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -469,11 +479,11 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else "Look up {}".format(tok.word)
             )
             tip_attr = html.escape(tip_text, quote=True)
-            # Omit sentence so Look Up Word queries the token alone instead of expanding into sentence compounds
+            # Omit sentence and route to 'token' window; stopPropagation so clicking a word does not trigger whole-block range selection
             out.append(
                 '<span class="sb-tok" role="button" tabindex="0" '
                 'data-word="{w}" data-proto="{p}" '
-                "onclick=\"sbLookup(this.dataset.word,'',this.dataset.proto)\" "
+                "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,'',this.dataset.proto,'token')\" "
                 'title="{tip}">{disp}</span>'.format(
                     w=word_attr,
                     p=proto_attr,
@@ -544,24 +554,27 @@ class SentenceBreakdownWindow(closeashidewindow):
                             tok_summary or html.escape(block.text)
                         )
 
-                    # attach data-sidx, data-bidx, and data-text on .sb-block for contiguous range combining
-                    # place a clickable 24x24px block-number pill (.sb-bnum) on the far left of .sb-block-head showing 1-based index (b_idx + 1)
-                    # pill fires sbRangeClick(s_idx, b_idx) on click and sbRangeHover(s_idx, b_idx) on mouseenter
-                    # keep tokenized .sb-block-title in middle and vertical .sb-actions (🔊 / 📖) on far right unchanged
+                    # remove tiny .sb-bnum pill; make the entire .sb-block card the click/hover target for 2-click contiguous range combining
+                    # bind onclick="sbBlockClick(event, {sidx}, {bidx})" and onmouseenter="sbRangeHover({sidx}, {bidx})" on .sb-block
+                    # speaker (🔊) and book (📖) buttons call event.stopPropagation() so they never trigger range selection; 📖 routes to 'phrase' window
                     block_cards.append(
-                        '<div class="sb-block">'
+                        '<div class="sb-block" data-sidx="{sidx}" data-bidx="{bidx}" data-text="{w}" '
+                        'onclick="sbBlockClick(event,{sidx},{bidx})" '
+                        'onmouseenter="sbRangeHover({sidx},{bidx})">'
                         '<div class="sb-block-head">'
                         '<span class="sb-block-title">{disp}</span>'
                         '<div class="sb-actions">'
                         '<button class="sb-btn" type="button" data-text="{w}" '
-                        'onclick="sbSpeak(this.dataset.text)" title="Speak block">&#128266;</button>'
+                        'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" title="Speak block">&#128266;</button>'
                         '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" '
-                        "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'')\" "
+                        "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,this.dataset.sentence,'','phrase')\" "
                         'title="Look up full block">&#128214;</button>'
                         "</div>"
                         "</div>"
                         '<div class="sb-block-body">{body}</div>'
                         "</div>".format(
+                            sidx=s_idx,
+                            bidx=b_idx,
                             w=blk_attr,
                             s=blk_sent_attr,
                             disp=blk_disp,
@@ -582,8 +595,9 @@ class SentenceBreakdownWindow(closeashidewindow):
                     'title="Look up full sentence">&#128214;</button>'
                     "</div>"
                     "</header>"
-                    '<div class="sb-blocks">{blocks}</div>'
+                    '<div class="sb-blocks" onmouseleave="sbRangeLeave({sidx})">{blocks}</div>'
                     "</section>".format(
+                        sidx=s_idx,
                         idx=s_idx + 1,
                         disp=sent_disp,
                         s=sent_attr,
@@ -624,21 +638,47 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tok:hover{color:var(--accent);background:rgba(59,130,246,0.14);text-decoration:underline;}"
             ".sb-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:calc(1em * var(--sb-meta-scale));flex:0 0 auto;}"
+            # CSS updates: remove .sb-bnum pill styles; add subtle whole-card hover effect on .sb-block:hover (cursor:pointer, light tint & border highlight)
+            # keep clean solid accent border/tint for .sb-range-anchor & .sb-range-selected and dashed border/tint for .sb-range-preview
+            # JS updates:
+            # sbLookup(w, s, p, target) forwards 4th arg target||'phrase' to luna_sb_lookup
+            # sbBlockClick(ev, sIdx, bIdx): ignore if ev.target is inside .sb-tok / button / a or if user dragged a non-empty text selection; otherwise call sbRangeClick(sIdx, bIdx)
+            # combined range lookup calls sbLookup(_sbCombined, '', '', 'phrase') so it opens in Window 1 alongside 📖 book buttons
             ".sb-btn:hover{background:var(--border);color:var(--fg);}"
-            # CSS for block-number pills, contiguous range states, and floating bottom range bar:
-            # .sb-bnum: 24x24px rounded pill on far left of .sb-block-head, subtle border, cursor:pointer, flex:0 0 auto
-            # .sb-bnum:hover and active pill: accent background with white text
-            # .sb-block.sb-range-anchor / .sb-block.sb-range-selected: accent border + soft accent background tint (rgba(59,130,246,0.10))
-            # .sb-block.sb-range-preview: dashed accent border + lighter tint (rgba(59,130,246,0.06)) during hover between click 1 and click 2
-            # #sb-range-bar: fixed bar pinned to bottom of viewport (left:12px, right:12px, bottom:10px, z-index:20), hidden until active
-            # #sb-range-bar overlays cards without shifting layout; single-line truncated preview + 🔊 Speak + 📖 Look Up + ✕ Clear buttons
+            ".sb-bnum{min-width:24px;height:24px;padding:0 5px;border-radius:12px;"
+            "border:1px solid var(--border);background:var(--card);color:var(--muted);"
+            "font-size:calc(1em * var(--sb-meta-scale));font-weight:600;cursor:pointer;"
+            "flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;"
+            "transition:background 0.1s,color 0.1s,border-color 0.1s;}"
+            ".sb-bnum:hover,.sb-block.sb-range-anchor .sb-bnum,.sb-block.sb-range-selected .sb-bnum{"
+            "background:var(--accent);color:#fff;border-color:var(--accent);}"
+            ".sb-block.sb-range-anchor,.sb-block.sb-range-selected{"
+            "border-color:var(--accent);background:rgba(59,130,246,0.10);}"
+            ".sb-block.sb-range-preview{"
+            "border-color:var(--accent);border-style:dashed;border-left-style:solid;"
+            "background:rgba(59,130,246,0.06);}"
+            "#sb-range-bar{display:none;position:fixed;left:12px;right:12px;bottom:10px;z-index:20;"
+            "background:var(--card);border:1px solid var(--accent);border-radius:8px;"
+            "padding:6px 10px;box-shadow:0 4px 16px rgba(0,0,0,0.18);"
+            "align-items:center;gap:8px;font-size:calc(1em * var(--sb-meta-scale));}"
+            "#sb-range-bar.sb-show{display:flex;}"
+            ".sb-range-label{font-weight:600;color:var(--accent);flex:0 0 auto;}"
+            ".sb-range-text{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}"
+            ".sb-range-btns{display:flex;align-items:center;gap:4px;flex:0 0 auto;}"
             ".sb-block-body .lunabare{padding:2px 0 !important;"
             "font-size:calc(var(--sb-fs) * var(--sb-cishu-scale)) !important;}"
             ".sb-muted{color:var(--muted);font-size:calc(1em * var(--sb-meta-scale));padding:2px 0;}"
             "ruby rt{font-size:calc(1em * var(--sb-ruby-scale));opacity:0.75;}"
             "</style></head><body>"
             '<div class="sb-root">' + "".join(parts) + "</div>"
-            # render hidden #sb-range-bar container fixed at bottom of body for range feedback and quick actions
+            '<div id="sb-range-bar">'
+            '<span class="sb-range-label" id="sb-range-lbl"></span>'
+            '<span class="sb-range-text" id="sb-range-txt"></span>'
+            '<div class="sb-range-btns">'
+            '<button class="sb-btn" id="sb-range-spk" type="button" title="Speak combined">&#128266;</button>'
+            '<button class="sb-btn" id="sb-range-lkp" type="button" title="Look up combined">&#128214;</button>'
+            '<button class="sb-btn" type="button" onclick="sbRangeClear()" title="Clear selection">&#10005;</button>'
+            "</div></div>"
             "<script>"
             "function sbSpeak(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_speak)window.LUNAJSObject.luna_sb_speak(t);"
@@ -651,23 +691,39 @@ class SentenceBreakdownWindow(closeashidewindow):
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
-            # JS 2-click contiguous block range state machine (no modifiers or dragging required):
-            # state: idle (anchor=null) | anchoring (anchor={sIdx, bIdx}) | selected (lo..=hi highlighted, next click starts fresh anchor)
-            # sbRangeClear(): remove .sb-range-anchor, .sb-range-preview, .sb-range-selected from all blocks, reset anchor=null, hide #sb-range-bar
-            # sbRangeHover(sIdx, bIdx):
-            #   if anchor is null or anchor.sIdx != sIdx -> return
-            #   compute lo = min(anchor.bIdx, bIdx), hi = max(anchor.bIdx, bIdx)
-            #   toggle .sb-range-preview on blocks in sentence sIdx with index in lo..=hi
-            # sbRangeClick(sIdx, bIdx):
-            #   if anchor is null or anchor.sIdx != sIdx -> enter anchoring state at (sIdx, bIdx)
-            #     clear previous highlights, mark block (sIdx, bIdx) with .sb-range-anchor
-            #     show #sb-range-bar with "#<bIdx+1> — click another block to combine" and ✕ cancel button
-            #   else if anchor.bIdx == bIdx -> cancel selection via sbRangeClear()
-            #   else -> combine contiguous blocks lo..=hi in sentence sIdx
-            #     concatenate data-text of blocks lo..=hi with no separator
-            #     immediately call sbLookup(combined, '', '') to open Look Up Word in 2 clicks total
-            #     clear anchor (so next pill click starts a new range), mark lo..=hi with .sb-range-selected
-            #     update #sb-range-bar to show "#<lo+1>–<hi+1>", combined text preview, 🔊 Speak, 📖 Look Up, and ✕ Clear
-            # bind Escape keydown on document to call sbRangeClear()
+            "var _sbAnchor=null,_sbCombined='';"
+            "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
+            "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
+            "el.classList.remove('sb-range-anchor','sb-range-preview','sb-range-selected');});}"
+            "function sbRangeClear(){_sbAnchor=null;_sbCombined='';_sbClearClasses();"
+            "var bar=document.getElementById('sb-range-bar');if(bar)bar.classList.remove('sb-show');}"
+            "function sbRangeLeave(sIdx){if(!_sbAnchor||_sbAnchor.sIdx!==sIdx)return;"
+            "_sbBlocks(sIdx).forEach(function(el){el.classList.remove('sb-range-preview');});}"
+            "function sbRangeHover(sIdx,bIdx){if(!_sbAnchor||_sbAnchor.sIdx!==sIdx)return;"
+            "var lo=Math.min(_sbAnchor.bIdx,bIdx),hi=Math.max(_sbAnchor.bIdx,bIdx);"
+            "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
+            "el.classList.toggle('sb-range-preview',i>=lo&&i<=hi&&i!==_sbAnchor.bIdx);});}"
+            "function sbRangeClick(sIdx,bIdx){"
+            "var bar=document.getElementById('sb-range-bar'),lbl=document.getElementById('sb-range-lbl'),"
+            "txt=document.getElementById('sb-range-txt'),spk=document.getElementById('sb-range-spk'),"
+            "lkp=document.getElementById('sb-range-lkp');"
+            "if(!_sbAnchor||_sbAnchor.sIdx!==sIdx){"
+            "_sbClearClasses();_sbAnchor={sIdx:sIdx,bIdx:bIdx};_sbCombined='';"
+            "var el=document.querySelector('.sb-block[data-sidx=\"'+sIdx+'\"][data-bidx=\"'+bIdx+'\"]');"
+            "if(el)el.classList.add('sb-range-anchor');"
+            "lbl.textContent='#'+(bIdx+1);txt.textContent='Click another block number to combine & look up';"
+            "txt.title='';spk.style.display='none';lkp.style.display='none';bar.classList.add('sb-show');return;}"
+            "if(_sbAnchor.bIdx===bIdx){sbRangeClear();return;}"
+            "var lo=Math.min(_sbAnchor.bIdx,bIdx),hi=Math.max(_sbAnchor.bIdx,bIdx);"
+            "_sbClearClasses();var parts=[];"
+            "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
+            "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');parts.push(el.dataset.text||'');}});"
+            "_sbAnchor=null;_sbCombined=parts.join('');"
+            "lbl.textContent='#'+(lo+1)+'\\u2013'+(hi+1);txt.textContent=_sbCombined;txt.title=_sbCombined;"
+            "spk.style.display='';lkp.style.display='';"
+            "spk.onclick=function(){sbSpeak(_sbCombined);};"
+            "lkp.onclick=function(){sbLookup(_sbCombined,'','');};"
+            "bar.classList.add('sb-show');sbLookup(_sbCombined,'','');}"
+            "document.addEventListener('keydown',function(e){if(e.key==='Escape')sbRangeClear();});"
             "</script></body></html>"
         )
