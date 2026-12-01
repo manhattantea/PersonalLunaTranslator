@@ -453,7 +453,6 @@ class SentenceBreakdownWindow(closeashidewindow):
         if not tokens:
             return fallback_html
 
-        sent_attr = html.escape(sentence, quote=True)
         out: List[str] = []
         for tok in tokens:
             disp = make_ruby_html([tok]) or html.escape(tok.word)
@@ -470,9 +469,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else "Look up {}".format(tok.word)
             )
             tip_attr = html.escape(tip_text, quote=True)
-            # pass empty sentence for individual token clicks so Look Up Word (including readingaid/ichi.moe)
-            # looks up only the clicked token instead of expanding it into a surrounding compound like 突っ込んでくる
-            # full-sentence and full-block book buttons (📖) still pass the full sentence context
+            # Omit sentence so Look Up Word queries the token alone instead of expanding into sentence compounds
             out.append(
                 '<span class="sb-tok" role="button" tabindex="0" '
                 'data-word="{w}" data-proto="{p}" '
@@ -520,7 +517,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                 )
                 sent_attr = html.escape(sb.sentence, quote=True)
                 block_cards: List[str] = []
-                for block in sb.blocks:
+                for b_idx, block in enumerate(sb.blocks):
                     blk_disp = self._render_tokens_html(
                         block.tokens,
                         block.sentence,
@@ -547,6 +544,10 @@ class SentenceBreakdownWindow(closeashidewindow):
                             tok_summary or html.escape(block.text)
                         )
 
+                    # attach data-sidx, data-bidx, and data-text on .sb-block for contiguous range combining
+                    # place a clickable 24x24px block-number pill (.sb-bnum) on the far left of .sb-block-head showing 1-based index (b_idx + 1)
+                    # pill fires sbRangeClick(s_idx, b_idx) on click and sbRangeHover(s_idx, b_idx) on mouseenter
+                    # keep tokenized .sb-block-title in middle and vertical .sb-actions (🔊 / 📖) on far right unchanged
                     block_cards.append(
                         '<div class="sb-block">'
                         '<div class="sb-block-head">'
@@ -624,12 +625,20 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:calc(1em * var(--sb-meta-scale));flex:0 0 auto;}"
             ".sb-btn:hover{background:var(--border);color:var(--fg);}"
+            # CSS for block-number pills, contiguous range states, and floating bottom range bar:
+            # .sb-bnum: 24x24px rounded pill on far left of .sb-block-head, subtle border, cursor:pointer, flex:0 0 auto
+            # .sb-bnum:hover and active pill: accent background with white text
+            # .sb-block.sb-range-anchor / .sb-block.sb-range-selected: accent border + soft accent background tint (rgba(59,130,246,0.10))
+            # .sb-block.sb-range-preview: dashed accent border + lighter tint (rgba(59,130,246,0.06)) during hover between click 1 and click 2
+            # #sb-range-bar: fixed bar pinned to bottom of viewport (left:12px, right:12px, bottom:10px, z-index:20), hidden until active
+            # #sb-range-bar overlays cards without shifting layout; single-line truncated preview + 🔊 Speak + 📖 Look Up + ✕ Clear buttons
             ".sb-block-body .lunabare{padding:2px 0 !important;"
             "font-size:calc(var(--sb-fs) * var(--sb-cishu-scale)) !important;}"
             ".sb-muted{color:var(--muted);font-size:calc(1em * var(--sb-meta-scale));padding:2px 0;}"
             "ruby rt{font-size:calc(1em * var(--sb-ruby-scale));opacity:0.75;}"
             "</style></head><body>"
             '<div class="sb-root">' + "".join(parts) + "</div>"
+            # render hidden #sb-range-bar container fixed at bottom of body for range feedback and quick actions
             "<script>"
             "function sbSpeak(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_speak)window.LUNAJSObject.luna_sb_speak(t);"
@@ -642,5 +651,23 @@ class SentenceBreakdownWindow(closeashidewindow):
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
+            # JS 2-click contiguous block range state machine (no modifiers or dragging required):
+            # state: idle (anchor=null) | anchoring (anchor={sIdx, bIdx}) | selected (lo..=hi highlighted, next click starts fresh anchor)
+            # sbRangeClear(): remove .sb-range-anchor, .sb-range-preview, .sb-range-selected from all blocks, reset anchor=null, hide #sb-range-bar
+            # sbRangeHover(sIdx, bIdx):
+            #   if anchor is null or anchor.sIdx != sIdx -> return
+            #   compute lo = min(anchor.bIdx, bIdx), hi = max(anchor.bIdx, bIdx)
+            #   toggle .sb-range-preview on blocks in sentence sIdx with index in lo..=hi
+            # sbRangeClick(sIdx, bIdx):
+            #   if anchor is null or anchor.sIdx != sIdx -> enter anchoring state at (sIdx, bIdx)
+            #     clear previous highlights, mark block (sIdx, bIdx) with .sb-range-anchor
+            #     show #sb-range-bar with "#<bIdx+1> — click another block to combine" and ✕ cancel button
+            #   else if anchor.bIdx == bIdx -> cancel selection via sbRangeClear()
+            #   else -> combine contiguous blocks lo..=hi in sentence sIdx
+            #     concatenate data-text of blocks lo..=hi with no separator
+            #     immediately call sbLookup(combined, '', '') to open Look Up Word in 2 clicks total
+            #     clear anchor (so next pill click starts a new range), mark lo..=hi with .sb-range-selected
+            #     update #sb-range-bar to show "#<lo+1>–<hi+1>", combined text preview, 🔊 Speak, 📖 Look Up, and ✕ Clear
+            # bind Escape keydown on document to call sbRangeClear()
             "</script></body></html>"
         )
