@@ -60,6 +60,7 @@ from gui.translatorUI import TranslatorWindow
 import functools, gobject
 import gui.fluent
 from gui.transhist import transhist
+from gui.sentencebreakdown import SentenceBreakdownWindow
 from gui.edittext import edittext
 from gui.flowsearchword import WordViewTooltip
 import importlib, qtawesome
@@ -700,6 +701,8 @@ class BASEOBJECT(QObject):
                 )
             if statusok and not isRefresh:
                 self.transhis.getnewsentencesignal.emit(text)
+                if hasattr(self, "sentencebreakdown"):
+                    self.sentencebreakdown.getnewsentencesignal.emit(text)
             self.maybesetedittext(text)
             return
 
@@ -734,6 +737,8 @@ class BASEOBJECT(QObject):
         )
         if statusok and not isRefresh:
             self.transhis.getnewsentencesignal.emit(text)
+            if hasattr(self, "sentencebreakdown"):
+                self.sentencebreakdown.getnewsentencesignal.emit(text)
             try:
                 self.textsource.sqlqueueput((text, origin))
             except:
@@ -1802,6 +1807,7 @@ class BASEOBJECT(QObject):
         self.setcommonstylesheet()
         self.settin_ui = Setting(self.commonstylebase)
         self.transhis = transhist(self.commonstylebase)
+        self.sentencebreakdown = SentenceBreakdownWindow(self.commonstylebase)
         self.startreader()
         self.searchwordW = searchwordW(self.commonstylebase)
         self.hookselectdialog = hookselect(self.commonstylebase)

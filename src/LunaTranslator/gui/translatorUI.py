@@ -478,6 +478,13 @@ class TranslatorWindow(resizableframeless):
             ),
             ("history", lambda: gobject.base.transhis.showsignal.emit()),
             (
+                "sentencebreakdown",
+                buttonfunctions(
+                    clicked=lambda: gobject.base.sentencebreakdown.showsignal.emit(),
+                    rightclick=lambda: gobject.base.sentencebreakdown.show_and_refresh(),
+                ),
+            ),
+            (
                 "noundict",
                 buttonfunctions(
                     clicked=lambda: loadpostsettingwindowmethod_maybe(
