@@ -1743,7 +1743,8 @@ class WordViewer(QWidget):
                     idx += 1
             self.tabks.insert(idx, k)
             self.tab.insertTab(idx, dynamiccishuname(k))
-            if not self.hasclicked:
+            if not self.hasclicked or not self._user_picked_this_search:
+                # call self._maybe_auto_select(k, streaming=True) so preferred dict tab is selected instead of always jumping to index 0
                 if self.tabonehide or thisp == max(self.thisps.values()):
                     self.tab.setCurrentIndex(idx)
                     # 直接以流式态渲染（读缓冲；经 tabBarClicked.emit 会
@@ -1808,6 +1809,7 @@ class WordViewer(QWidget):
         if k not in self.tabks:
             self.tabks.insert(idx, k)
             self.tab.insertTab(idx, (dynamiccishuname(k)))
+        # call self._maybe_auto_select(k, streaming=False) instead of hardcoding index 0 so user's preferred dict tab stays selected across lookups
         if not self.hasclicked:
             if self.tabonehide or thisp == max(self.thisps.values()):
                 self.tab.setCurrentIndex(0)
@@ -1891,6 +1893,8 @@ class WordViewer(QWidget):
             use += 1
 
         self.hasclicked = False
+        # reset per-search manual click flag while preserving self._preferred_dict across lookups
+        self._user_picked_this_search = False
         for _ in range(self.tab.count()):
             self.tab.removeTab(0)
         self.tabks.clear()
@@ -2027,15 +2031,25 @@ class WordViewer(QWidget):
                 ),
             ]
 
-    def __init__(self, parent=None, tabonehide=False, transp=False):
+    def __init__(
+        self, parent=None, tabonehide=False, transp=False, pref_tab_key: str = ""
+    ):
         super().__init__(parent)
         self.tabonehide = tabonehide
+        # per-window preferred dictionary key (persisted under pref_tab_key when set) and per-search manual click guard
+        self._pref_tab_key = pref_tab_key
+        self._preferred_dict: Optional[str] = (
+            globalconfig.get(pref_tab_key, None) if pref_tab_key else None
+        )
+        self._user_picked_this_search = False
         self.__curr_word = ""
         self.save_sentence = None
         self.__firstresult = None
         tablayout = QVBoxLayout(self)
         self.current = None
         self.hasclicked = False
+        # reset per-search manual click flag while preserving self._preferred_dict across lookups
+        self._user_picked_this_search = False
         self.thisps = {}
         self.tabks = []
         self.cache_results = {}
@@ -2148,7 +2162,23 @@ class WordViewer(QWidget):
         if k in self.cache_results_highlighted:
             self.cache_results_highlighted.pop(k)
 
-    def tabclicked(self, idx, streaming=False):
+    def _auto_select_tab(self, idx: int, streaming: bool = False):
+        # programmatically select tab idx and render via self.tabclicked(idx, streaming=streaming, user_initiated=False)
+        # never mutates self._preferred_dict or self._user_picked_this_search
+
+    def _maybe_auto_select(self, k: str, streaming: bool = False):
+        # if self._user_picked_this_search is True -> return immediately (never override a manual tab click during this search)
+        # if self._preferred_dict == k and k in self.tabks
+            # call self._auto_select_tab(self.tabks.index(k), streaming=streaming) and mark self.hasclicked = True
+            # return
+        # if not self.hasclicked and (self.tabonehide or self.thisps.get(k, 0) == max(self.thisps.values()))
+            # fallback-select index 0 (or self.tabks.index(k) when streaming) via self._auto_select_tab so window isn't blank while waiting for preferred dict
+            # mark self.hasclicked = True (leaving _user_picked_this_search=False so preferred dict still takes over if it arrives next)
+
+    def tabclicked(self, idx, streaming=False, user_initiated=True):
+        # when user_initiated is True and left-click (not right-click) and 0 <= idx < len(self.tabks):
+            # record self._preferred_dict = self.tabks[idx] and self._user_picked_this_search = True
+            # if self._pref_tab_key is set -> persist globalconfig[self._pref_tab_key] = self._preferred_dict
         buttons = QApplication.mouseButtons()
 
         if buttons == Qt.MouseButton.RightButton:
@@ -2524,19 +2554,43 @@ class searchwordW(closeashidewindow):
         return None
 
     def _disabled_dicts(self) -> set:
-        # return set of dictionary keys disabled specifically for this window instance from globalconfig[self._dict_pref_key]
+        return set(globalconfig.get(self._dict_pref_key, []))
 
     def _show_dict_filter_menu(self, *_):
-        # build checkable QMenu listing every active dictionary in globalconfig["cishuvisrank"] that exists in gobject.base.cishus
-        # each action uses dynamiccishuname(k) and is checked when k is NOT in self._disabled_dicts()
-        # when user toggles an action:
-            # update globalconfig[self._dict_pref_key] list (add k if unchecked, remove k if checked) without touching other windows' keys
-            # if self.searchtext.text().strip() is non-empty -> re-run self.search(...) immediately so tabs reflect the new filter
+        menu = QMenu(self)
+        disabled = self._disabled_dicts()
+        ordered = [
+            k for k in globalconfig.get("cishuvisrank", []) if k in gobject.base.cishus
+        ]
+        for k in gobject.base.cishus:
+            if k not in ordered:
+                ordered.append(k)
+        actions = {}
+        for k in ordered:
+            act = QAction(dynamiccishuname(k), menu)
+            act.setCheckable(True)
+            act.setChecked(k not in disabled)
+            menu.addAction(act)
+            actions[act] = k
+        if not actions:
+            return
+        picked = menu.exec(QCursor.pos())
+        if picked not in actions:
+            return
+        key = actions[picked]
+        if picked.isChecked():
+            disabled.discard(key)
+        else:
+            disabled.add(key)
+        globalconfig[self._dict_pref_key] = sorted(disabled)
+        if self.searchtext.text().strip():
+            self.search(self.searchtext.text(), sentence=self.maybeusecachesentence())
 
     def setupUi(self):
         self.historys = []
-        self.setWindowTitle("查词")
-        # if self._title_suffix is non-empty -> append self._title_suffix to window title so the two Look Up Word windows are distinguishable
+        self.setWindowTitle(
+            _TR("查词") + self._title_suffix if self._title_suffix else "查词"
+        )
         self.ankiwindow = AnkiWindow(self)
         self.setWindowIcon(qtawesome.icon("fa.search"))
         ww = QWidget(self)
@@ -2570,7 +2624,12 @@ class searchwordW(closeashidewindow):
         self.searchtext.returnPressed.connect(searchbutton.clicked.emit)
 
         self.searchlayout.addWidget(searchbutton)
-        # add compact filter icon button (fa.filter, tooltip "Window dictionaries") next to searchbutton opening self._show_dict_filter_menu
+        dict_filter_btn = getIconButton(
+            icon="fa.filter",
+            callback=self._show_dict_filter_menu,
+            tips="Window dictionaries",
+        )
+        self.searchlayout.addWidget(dict_filter_btn)
 
         self.soundbutton = getIconButton(
             icon="fa.music",
@@ -2593,7 +2652,8 @@ class searchwordW(closeashidewindow):
 
         self.spliter = QSplitter()
 
-        self.wordviewer = WordViewer()
+        # pass per-window pref_tab_key (derived from self._dict_pref_key, e.g. sw_pref_dict vs sw_pref_dict_token) to WordViewer
+        self.wordviewer = WordViewer(pref_tab_key=self._dict_pref_key + "_tab")
         self.wordviewer.from_webview_search_word.connect(self.search_word.emit)
         self.wordviewer.from_webview_search_word_in_new_window.connect(
             self.search_word_in_new_window
@@ -2809,7 +2869,6 @@ class searchwordW(closeashidewindow):
             word,
             sentence,
             readydata=readydata,
-            # pass this window's independent disabled dictionary set via unuse so the two windows never share dictionary visibility
-            unuse=self._disabled_dicts(),
+            unuse=self._disabled_dicts() or None,
             checklangs=checklangs,
         )
