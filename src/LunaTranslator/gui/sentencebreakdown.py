@@ -470,14 +470,16 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else "Look up {}".format(tok.word)
             )
             tip_attr = html.escape(tip_text, quote=True)
+            # pass empty sentence for individual token clicks so Look Up Word (including readingaid/ichi.moe)
+            # looks up only the clicked token instead of expanding it into a surrounding compound like 突っ込んでくる
+            # full-sentence and full-block book buttons (📖) still pass the full sentence context
             out.append(
                 '<span class="sb-tok" role="button" tabindex="0" '
-                'data-word="{w}" data-proto="{p}" data-sentence="{s}" '
-                'onclick="sbLookup(this.dataset.word,this.dataset.sentence,this.dataset.proto)" '
+                'data-word="{w}" data-proto="{p}" '
+                "onclick=\"sbLookup(this.dataset.word,'',this.dataset.proto)\" "
                 'title="{tip}">{disp}</span>'.format(
                     w=word_attr,
                     p=proto_attr,
-                    s=sent_attr,
                     tip=tip_attr,
                     disp=disp,
                 )
