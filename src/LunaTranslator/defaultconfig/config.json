@@ -1683,5 +1683,7 @@
 	"sentencebreakdown_block_scale": 1.0,
 	"sentencebreakdown_cishu_scale": 1.0,
 	"sentencebreakdown_ruby_scale": 0.62,
-	"sentencebreakdown_meta_scale": 0.85
+	"sentencebreakdown_meta_scale": 0.85,
+	"sw_disabled_dicts": [],
+	"sw_disabled_dicts_token": []
 }

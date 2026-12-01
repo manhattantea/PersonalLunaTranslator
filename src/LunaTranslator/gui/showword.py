@@ -1682,8 +1682,12 @@ class WordViewer(QWidget):
             self.cache_results_highlighted = cache_results_highlighted
             self.savemdictfoldstate = savemdictfoldstate
             if readydata and not self.hasclicked:
-                self.tab.setCurrentIndex(0)
-                self.tab.tabBarClicked.emit(0)
+                pref_idx = (
+                    self.tabks.index(self._preferred_dict)
+                    if self._preferred_dict in self.tabks
+                    else 0
+                )
+                self._auto_select_tab(pref_idx)
                 self.hasclicked = True
 
         for k in searchkeys:
@@ -1743,21 +1747,16 @@ class WordViewer(QWidget):
                     idx += 1
             self.tabks.insert(idx, k)
             self.tab.insertTab(idx, dynamiccishuname(k))
-            if not self.hasclicked or not self._user_picked_this_search:
-                # call self._maybe_auto_select(k, streaming=True) so preferred dict tab is selected instead of always jumping to index 0
-                if self.tabonehide or thisp == max(self.thisps.values()):
-                    self.tab.setCurrentIndex(idx)
-                    # 直接以流式态渲染（读缓冲；经 tabBarClicked.emit 会
-                    # 以非流式路径查 cache_results 而 KeyError 跳过渲染）
-                    self.tabclicked(idx, streaming=True)
-                    self.hasclicked = True
+            self._maybe_auto_select(k, streaming=True)
             if self.__firstresult != timestamp:
                 self.__firstresult = timestamp
                 self.first_result_shown.emit()
         if not self.hasclicked:
             return
         if self.tabks[self.tab.currentIndex()] == k:
-            self.tabclicked(self.tab.currentIndex(), streaming=True)
+            self.tabclicked(
+                self.tab.currentIndex(), streaming=True, user_initiated=False
+            )
 
     def __show_dict_result_function(self, timestamp, k, res: "str|Exception"):
         if self.current != timestamp:
@@ -1778,8 +1777,7 @@ class WordViewer(QWidget):
                 and self.thisps.get(k) == max(self.thisps.values())
                 and len(self.cache_results)
             ):
-                self.tab.setCurrentIndex(0)
-                self.tab.tabBarClicked.emit(0)
+                self._auto_select_tab(0)
                 self.hasclicked = True
             self.thisps.pop(k, None)
             self.bad_result.add(k)
@@ -1789,16 +1787,9 @@ class WordViewer(QWidget):
             if k in self.tabks:
                 idx = self.tabks.index(k)
                 self.tab.setTabText(idx, dynamiccishuname(k))
-            if not self.hasclicked:
-                # 与非流式路径一致的自动切换兜底（中间态可能从未触发过
-                # 自动切换，如 thisps 中有更高优先级的残留项时）
-                thisp = self.thisps.get(k, 0)
-                if self.tabonehide or thisp == max(self.thisps.values()):
-                    self.tab.setCurrentIndex(0)
-                    self.tab.tabBarClicked.emit(0)
-                    self.hasclicked = True
+            self._maybe_auto_select(k, streaming=False)
             if self.hasclicked and self.tabks[self.tab.currentIndex()] == k:
-                self.tabclicked(self.tab.currentIndex())
+                self.tabclicked(self.tab.currentIndex(), user_initiated=False)
             return
 
         thisp = self.thisps.get(k, 0)
@@ -1809,12 +1800,7 @@ class WordViewer(QWidget):
         if k not in self.tabks:
             self.tabks.insert(idx, k)
             self.tab.insertTab(idx, (dynamiccishuname(k)))
-        # call self._maybe_auto_select(k, streaming=False) instead of hardcoding index 0 so user's preferred dict tab stays selected across lookups
-        if not self.hasclicked:
-            if self.tabonehide or thisp == max(self.thisps.values()):
-                self.tab.setCurrentIndex(0)
-                self.tab.tabBarClicked.emit(0)
-                self.hasclicked = True
+        self._maybe_auto_select(k, streaming=False)
         if self.__firstresult != timestamp:
             self.__firstresult = timestamp
             self.first_result_shown.emit()
@@ -2036,9 +2022,8 @@ class WordViewer(QWidget):
     ):
         super().__init__(parent)
         self.tabonehide = tabonehide
-        # per-window preferred dictionary key (persisted under pref_tab_key when set) and per-search manual click guard
         self._pref_tab_key = pref_tab_key
-        self._preferred_dict: Optional[str] = (
+        self._preferred_dict: "str | None" = (
             globalconfig.get(pref_tab_key, None) if pref_tab_key else None
         )
         self._user_picked_this_search = False
@@ -2048,8 +2033,6 @@ class WordViewer(QWidget):
         tablayout = QVBoxLayout(self)
         self.current = None
         self.hasclicked = False
-        # reset per-search manual click flag while preserving self._preferred_dict across lookups
-        self._user_picked_this_search = False
         self.thisps = {}
         self.tabks = []
         self.cache_results = {}
@@ -2163,26 +2146,41 @@ class WordViewer(QWidget):
             self.cache_results_highlighted.pop(k)
 
     def _auto_select_tab(self, idx: int, streaming: bool = False):
-        # programmatically select tab idx and render via self.tabclicked(idx, streaming=streaming, user_initiated=False)
-        # never mutates self._preferred_dict or self._user_picked_this_search
+        if idx < 0 or idx >= len(self.tabks):
+            return
+        # Block signals so setCurrentIndex does not re-enter __tabcurrentChanged as a user click
+        self.tab.blockSignals(True)
+        self.tab.setCurrentIndex(idx)
+        self.tabcurrentindex = idx
+        self.tab.blockSignals(False)
+        self.tabclicked(idx, streaming=streaming, user_initiated=False)
 
     def _maybe_auto_select(self, k: str, streaming: bool = False):
-        # if self._user_picked_this_search is True -> return immediately (never override a manual tab click during this search)
-        # if self._preferred_dict == k and k in self.tabks
-            # call self._auto_select_tab(self.tabks.index(k), streaming=streaming) and mark self.hasclicked = True
-            # return
-        # if not self.hasclicked and (self.tabonehide or self.thisps.get(k, 0) == max(self.thisps.values()))
-            # fallback-select index 0 (or self.tabks.index(k) when streaming) via self._auto_select_tab so window isn't blank while waiting for preferred dict
-            # mark self.hasclicked = True (leaving _user_picked_this_search=False so preferred dict still takes over if it arrives next)
+        if self._user_picked_this_search:
+            return
+        if self._preferred_dict == k and k in self.tabks:
+            self._auto_select_tab(self.tabks.index(k), streaming=streaming)
+            self.hasclicked = True
+            return
+        if not self.hasclicked and (
+            self.tabonehide
+            or (self.thisps and self.thisps.get(k, 0) == max(self.thisps.values()))
+        ):
+            target_idx = self.tabks.index(k) if streaming and k in self.tabks else 0
+            self._auto_select_tab(target_idx, streaming=streaming)
+            self.hasclicked = True
 
     def tabclicked(self, idx, streaming=False, user_initiated=True):
-        # when user_initiated is True and left-click (not right-click) and 0 <= idx < len(self.tabks):
-            # record self._preferred_dict = self.tabks[idx] and self._user_picked_this_search = True
-            # if self._pref_tab_key is set -> persist globalconfig[self._pref_tab_key] = self._preferred_dict
         buttons = QApplication.mouseButtons()
 
         if buttons == Qt.MouseButton.RightButton:
             return self.tabmenu(idx)
+
+        if user_initiated and 0 <= idx < len(self.tabks):
+            self._preferred_dict = self.tabks[idx]
+            self._user_picked_this_search = True
+            if self._pref_tab_key:
+                globalconfig[self._pref_tab_key] = self._preferred_dict
 
         if self._render_busy:
             # setHtml 泵消息期间被嵌套调用：挂起，外层渲染完成后补

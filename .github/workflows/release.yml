@@ -32,7 +32,9 @@ jobs:
       - run: python src/scripts/build_lunatranslator.py repack
       - uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.loadversion.outputs.version }}
+          tag_name: ${{ needs.loadversion.outputs.version }}-r${{ github.run_number }}
+          name: ${{ needs.loadversion.outputs.version }}-r${{ github.run_number }}
+          generate_release_notes: true
           files: |
             signed/LunaTranslator_x86_winxp.zip
             signed/LunaTranslator_x64_win7.zip
