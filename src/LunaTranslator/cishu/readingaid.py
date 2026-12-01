@@ -26,9 +26,8 @@ SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of t
 AUDIO_PLAYS_CONTEXT = (
     True  # LunaTranslator's audio button (🎵) reads the "context" phrase
 )
-SET_SEARCHBOX_TO_CONTEXT = (
-    True  # Also replace the top search box text with the context phrase
-)
+# disable searchbox rewriting so Look Up Word keeps the exact clicked or typed query instead of replacing it with context_text
+SET_SEARCHBOX_TO_CONTEXT = False  # Keep disabled; mutating searchtext hijacks Look Up Word and re-adds particles on manual re-search
 
 
 # --------------------------------------------------------------------------- #
@@ -957,11 +956,7 @@ class MyCishu(cishubase):
                     windows = [base_sw] + list(getattr(base_sw, "cachenewwindow", []))
                     for sw in windows:
                         _record(sw)
-                        if SET_SEARCHBOX_TO_CONTEXT and hasattr(sw, "searchtext"):
-                            if sw.searchtext.text().strip() == word and target != word:
-                                sw.searchtext.blockSignals(True)
-                                sw.searchtext.setText(target)
-                                sw.searchtext.blockSignals(False)
+                        # do not mutate sw.searchtext; Look Up Word search box must stay strictly one-shot and user-editable
                         if AUDIO_PLAYS_CONTEXT and hasattr(sw, "soundbutton"):
                             cls._hook_music_btn(
                                 sw.soundbutton,
