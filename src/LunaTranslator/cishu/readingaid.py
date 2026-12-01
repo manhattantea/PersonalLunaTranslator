@@ -20,17 +20,23 @@ from cishu.cishubase import cishubase
 # --------------------------------------------------------------------------- #
 # User Settings (edit & save; LunaTranslator reloads this file automatically)
 # --------------------------------------------------------------------------- #
-FONT_SIZE = 14                 # Base font size in px (try 12–20; headlines/labels scale with it)
-LINE_HEIGHT = 1.5              # Line spacing multiplier
-SHOW_FONT_BUTTONS = True       # Show tiny A- / A+ size buttons in the top-right of the popup
-AUDIO_PLAYS_CONTEXT = True     # LunaTranslator's audio button (🎵) reads the "context" phrase
-SET_SEARCHBOX_TO_CONTEXT = True  # Also replace the top search box text with the context phrase
+FONT_SIZE = 14  # Base font size in px (try 12–20; headlines/labels scale with it)
+LINE_HEIGHT = 1.5  # Line spacing multiplier
+SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of the popup
+AUDIO_PLAYS_CONTEXT = (
+    True  # LunaTranslator's audio button (🎵) reads the "context" phrase
+)
+SET_SEARCHBOX_TO_CONTEXT = (
+    True  # Also replace the top search box text with the context phrase
+)
 
 
 # --------------------------------------------------------------------------- #
 # Tiny HTML tree (avoids fragile nested-regex parsing of ichi.moe markup)
 # --------------------------------------------------------------------------- #
-_STRIP_RE = re.compile(r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S | re.I)
+_STRIP_RE = re.compile(
+    r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S | re.I
+)
 _TOKEN_RE = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*?)(/?)>|([^<]+)", re.S)
 _VOID = {"br", "img", "input", "meta", "link", "hr", "source", "wbr"}
 
@@ -104,7 +110,10 @@ def _split_head(head):
     head = re.sub(r"^\d+\.\s*", "", _clean(head))
     m = re.match(r"(.*?)\s*【(.*?)】", head)
     if m:
-        return {"surface": m.group(1).replace(" ", ""), "reading": m.group(2).replace(" ", "")}
+        return {
+            "surface": m.group(1).replace(" ", ""),
+            "reading": m.group(2).replace(" ", ""),
+        }
     return {"surface": head.replace(" ", ""), "reading": ""}
 
 
@@ -158,20 +167,98 @@ def _conj_text(entry):
 # --------------------------------------------------------------------------- #
 # Word classification helpers
 # --------------------------------------------------------------------------- #
-_NOUN_TAGS = {"n", "pn", "n-adv", "n-t", "n-suf", "n-pref", "adj-no", "adj-na", "pref", "suf"}
+_NOUN_TAGS = {
+    "n",
+    "pn",
+    "n-adv",
+    "n-t",
+    "n-suf",
+    "n-pref",
+    "adj-no",
+    "adj-na",
+    "pref",
+    "suf",
+}
 _PRED_TAGS = {"adj-i", "adj-ix", "aux-v", "aux-adj", "cop", "cop-da"}
 _ADV_TAGS = {"adv", "adv-to", "on-mim", "int"}
 _FINAL = {"ね", "よ", "か", "かな", "な", "ぞ", "ぜ", "わ", "さ", "よね", "の"}
 _CASE = {"が", "を", "に", "で", "へ", "と", "から", "まで", "より", "は", "も"}
-_THROUGH_VERBS = {"出る", "通る", "渡る", "歩く", "走る", "飛ぶ", "離れる", "曲がる", "越える", "過ぎる", "去る", "降りる"}
-_QUOTE_VERBS = ("言", "いう", "云", "思", "考え", "聞", "答え", "叫", "呟", "つぶや", "書", "感じ", "呼", "名乗")
+_THROUGH_VERBS = {
+    "出る",
+    "通る",
+    "渡る",
+    "歩く",
+    "走る",
+    "飛ぶ",
+    "離れる",
+    "曲がる",
+    "越える",
+    "過ぎる",
+    "去る",
+    "降りる",
+}
+_QUOTE_VERBS = (
+    "言",
+    "いう",
+    "云",
+    "思",
+    "考え",
+    "聞",
+    "答え",
+    "叫",
+    "呟",
+    "つぶや",
+    "書",
+    "感じ",
+    "呼",
+    "名乗",
+)
 _MOVE_VERBS = ("行", "い", "来", "く", "帰", "かえ", "戻", "もど")
 
 _PARTICLES = {
-    "から", "まで", "に", "で", "を", "が", "は", "も", "の", "と", "へ", "より", "しか", "だけ",
-    "ばかり", "さえ", "こそ", "ので", "のに", "けど", "けれど", "けれども", "ながら", "ね", "よ",
-    "か", "かな", "な", "ぞ", "ぜ", "わ", "さ", "って", "や", "とか", "など", "ほど", "くらい",
-    "ぐらい", "ずつ", "でも", "なら", "よね",
+    "から",
+    "まで",
+    "に",
+    "で",
+    "を",
+    "が",
+    "は",
+    "も",
+    "の",
+    "と",
+    "へ",
+    "より",
+    "しか",
+    "だけ",
+    "ばかり",
+    "さえ",
+    "こそ",
+    "ので",
+    "のに",
+    "けど",
+    "けれど",
+    "けれども",
+    "ながら",
+    "ね",
+    "よ",
+    "か",
+    "かな",
+    "な",
+    "ぞ",
+    "ぜ",
+    "わ",
+    "さ",
+    "って",
+    "や",
+    "とか",
+    "など",
+    "ほど",
+    "くらい",
+    "ぐらい",
+    "ずつ",
+    "でも",
+    "なら",
+    "よね",
 }
 
 
@@ -199,7 +286,9 @@ def _kind(c):
             return "noun"
         if all(t.startswith("Adverbial") for t in types):
             return "adv"
-        if any(t.startswith("Conjunctive") for t in types) and c["surface"].endswith(("て", "で")):
+        if any(t.startswith("Conjunctive") for t in types) and c["surface"].endswith(
+            ("て", "で")
+        ):
             return "te"
         return "pred"
     if c.get("parts"):
@@ -227,7 +316,9 @@ def _is_neg(c):
         return True
     if any(_is_neg(p) for p in c.get("parts", [])):
         return True
-    return c["surface"].endswith(("ない", "なかった", "ません", "ず", "ぬ", "ねえ", "ねぇ"))
+    return c["surface"].endswith(
+        ("ない", "なかった", "ません", "ず", "ぬ", "ねえ", "ねぇ")
+    )
 
 
 def _has_conj(c, prefix):
@@ -258,11 +349,20 @@ def _particle_info(p, prev, nxt, after):
 
     if p == "から":
         if pk == "te":
-            g, n = "after ~ing", "てから: the first action finishes, then the next one happens."
+            g, n = (
+                "after ~ing",
+                "てから: the first action finishes, then the next one happens.",
+            )
         elif pk == "pred":
-            g, n = "because / so", "After a full clause it gives a reason. More personal and assertive than ので."
+            g, n = (
+                "because / so",
+                "After a full clause it gives a reason. More personal and assertive than ので.",
+            )
         else:
-            g, n = "from", "Marks a starting point or source: the place, time, or person something comes from or out of."
+            g, n = (
+                "from",
+                "Marks a starting point or source: the place, time, or person something comes from or out of.",
+            )
         if ns == "は":
             extra = "からは: は makes 'from X' the topic, often with contrast ('from X, at least…')."
         elif ns == "も":
@@ -270,130 +370,263 @@ def _particle_info(p, prev, nxt, after):
         elif any(c["surface"] == "まで" for c in after):
             extra = "から…まで: 'from … to / until …'."
     elif p == "まで":
-        g, n = "until / as far as", "Marks an end point in time, place, or degree. Can also mean 'even (to that extent)'."
+        g, n = (
+            "until / as far as",
+            "Marks an end point in time, place, or degree. Can also mean 'even (to that extent)'.",
+        )
         if ns == "に":
             extra = "までに: 'by' (a deadline), not 'until'."
     elif p == "に":
         if ns == "しか":
-            g, n = "only (にしか…ない)", "With しか and a negative verb: 'nothing but / only (as)'."
-        elif _has_conj(nxt, "Passive") or any(_has_conj(c, "Passive") for c in after[:3]):
-            g, n = "by (passive agent)", "Marks who does the action in a passive sentence: Xに～られる = be ~ed by X."
-        elif _has_conj(nxt, "Causative") or any(_has_conj(c, "Causative") for c in after[:3]):
-            g, n = "(person made to)", "Marks the person who is made / allowed to do the action."
+            g, n = (
+                "only (にしか…ない)",
+                "With しか and a negative verb: 'nothing but / only (as)'.",
+            )
+        elif _has_conj(nxt, "Passive") or any(
+            _has_conj(c, "Passive") for c in after[:3]
+        ):
+            g, n = (
+                "by (passive agent)",
+                "Marks who does the action in a passive sentence: Xに～られる = be ~ed by X.",
+            )
+        elif _has_conj(nxt, "Causative") or any(
+            _has_conj(c, "Causative") for c in after[:3]
+        ):
+            g, n = (
+                "(person made to)",
+                "Marks the person who is made / allowed to do the action.",
+            )
         elif pk == "pred" and nb.startswith(_MOVE_VERBS):
-            g, n = "to (purpose)", "Verb-stem + に + go/come: going somewhere in order to do something."
+            g, n = (
+                "to (purpose)",
+                "Verb-stem + に + go/come: going somewhere in order to do something.",
+            )
         else:
-            g, n = "to / at / in / on", "Marks a destination, a point in time, where something exists, or the target of an action."
+            g, n = (
+                "to / at / in / on",
+                "Marks a destination, a point in time, where something exists, or the target of an action.",
+            )
         if ns in ("は", "も"):
-            extra = "に{}: adds topic/contrast ('as for in/to X' / 'to X too').".format(ns)
+            extra = "に{}: adds topic/contrast ('as for in/to X' / 'to X too').".format(
+                ns
+            )
     elif p == "で":
-        g, n = "at / in / with / by", "Marks where an action takes place, the means or tool used, or a cause. (に = where something is / goes; で = where something is done.)"
+        g, n = (
+            "at / in / with / by",
+            "Marks where an action takes place, the means or tool used, or a cause. (に = where something is / goes; で = where something is done.)",
+        )
         if ns in ("は", "も"):
             extra = "で{}: adds topic/contrast to the place/means.".format(ns)
     elif p == "を":
         if nb in _THROUGH_VERBS:
-            g, n = "through / out of", "With motion verbs, marks the place passed through or left."
+            g, n = (
+                "through / out of",
+                "With motion verbs, marks the place passed through or left.",
+            )
         else:
             g, n = "(direct object)", "Marks what the verb acts on: Xを～ = do ~ to X."
     elif p == "が":
         if pk == "pred":
-            g, n = "but / and", "After a full clause, が links it to the next one, usually 'but' (more formal than けど)."
+            g, n = (
+                "but / and",
+                "After a full clause, が links it to the next one, usually 'but' (more formal than けど).",
+            )
         else:
-            g, n = "(subject)", "Marks who/what does or is something, putting focus on it (new info, or the answer to 'who/what?'). Inside a describing clause the subject takes が, not は."
+            g, n = (
+                "(subject)",
+                "Marks who/what does or is something, putting focus on it (new info, or the answer to 'who/what?'). Inside a describing clause the subject takes が, not は.",
+            )
     elif p == "は":
         if ps in ("に", "で", "から", "と", "へ", "まで", "より"):
-            g, n = "as for (topic / contrast)", "{}は: turns the '{}' phrase into the topic, often contrasting it with other cases.".format(ps, ps)
+            g, n = (
+                "as for (topic / contrast)",
+                "{}は: turns the '{}' phrase into the topic, often contrasting it with other cases.".format(
+                    ps, ps
+                ),
+            )
         else:
-            g, n = "as for (topic)", "Sets the topic: what the rest of the sentence is about. Often implies contrast with other things."
+            g, n = (
+                "as for (topic)",
+                "Sets the topic: what the rest of the sentence is about. Often implies contrast with other things.",
+            )
     elif p == "も":
         if neg_later:
-            g, n = "(not) even / (not) at all", "With a negative later in the clause: 'not even one' / 'not in the slightest'."
+            g, n = (
+                "(not) even / (not) at all",
+                "With a negative later in the clause: 'not even one' / 'not in the slightest'.",
+            )
         elif pk == "num":
             g, n = "as many as", "After a number: emphasises that the amount is large."
         else:
-            g, n = "also / too / even", "Adds the item to something already mentioned ('X too'). Replaces は / が / を."
+            g, n = (
+                "also / too / even",
+                "Adds the item to something already mentioned ('X too'). Replaces は / が / を.",
+            )
     elif p == "の":
         if pk == "pred" and ns in ("を", "が", "は", "に", "で", "も"):
-            g, n = "(nominaliser)", "Turns the verb phrase before it into a noun: 'the act of ~ / the fact that ~'."
-        elif pk == "pred" and (not nxt or ns in ("だ", "です", "か", "よ", "ね", "でしょう")):
-            g, n = "(explanation)", "のだ / の?: gives or asks for an explanation — 'it's that…'."
+            g, n = (
+                "(nominaliser)",
+                "Turns the verb phrase before it into a noun: 'the act of ~ / the fact that ~'.",
+            )
+        elif pk == "pred" and (
+            not nxt or ns in ("だ", "です", "か", "よ", "ね", "でしょう")
+        ):
+            g, n = (
+                "(explanation)",
+                "のだ / の?: gives or asks for an explanation — 'it's that…'.",
+            )
         elif pk in ("noun", "num") and nk in ("pred", "te"):
-            g, n = "(subject in a describing clause)", "Inside a clause that describes a noun, の can stand in for が: あどけなさの残る顔 = a face in which innocence remains."
+            g, n = (
+                "(subject in a describing clause)",
+                "Inside a clause that describes a noun, の can stand in for が: あどけなさの残る顔 = a face in which innocence remains.",
+            )
         else:
-            g, n = "'s / of", "Links two nouns: XのY = X's Y / Y of X. The first noun describes the second."
+            g, n = (
+                "'s / of",
+                "Links two nouns: XのY = X's Y / Y of X. The first noun describes the second.",
+            )
     elif p == "と":
         if nxt and (nb.startswith(_QUOTE_VERBS) or ns.startswith(_QUOTE_VERBS)):
-            g, n = "(quote: that…)", "Marks what is said, thought, or felt: ～と言う / 思う."
+            g, n = (
+                "(quote: that…)",
+                "Marks what is said, thought, or felt: ～と言う / 思う.",
+            )
         elif pk == "adv":
-            g, n = "(manner)", "After sound / manner words it makes an adverb: ぽたりと = with a drip."
+            g, n = (
+                "(manner)",
+                "After sound / manner words it makes an adverb: ぽたりと = with a drip.",
+            )
         elif pk == "pred":
-            g, n = "when / whenever / if", "After a plain verb: when A happens, B naturally follows."
+            g, n = (
+                "when / whenever / if",
+                "After a plain verb: when A happens, B naturally follows.",
+            )
         else:
-            g, n = "and / with", "Joins a complete list (A and B), or marks a partner ('together with')."
+            g, n = (
+                "and / with",
+                "Joins a complete list (A and B), or marks a partner ('together with').",
+            )
     elif p == "へ":
-        g, n = "toward / to", "Marks direction. Like に, but stresses the direction rather than arrival."
+        g, n = (
+            "toward / to",
+            "Marks direction. Like に, but stresses the direction rather than arrival.",
+        )
     elif p == "より":
-        g, n = "than / from", "Comparison: AよりB = B more than A. In formal writing also 'from'."
+        g, n = (
+            "than / from",
+            "Comparison: AよりB = B more than A. In formal writing also 'from'.",
+        )
     elif p == "しか":
-        g, n = "only (しか…ない)", "Always paired with a negative verb: 'nothing but / no more than'. Stronger and more limiting than だけ."
+        g, n = (
+            "only (しか…ない)",
+            "Always paired with a negative verb: 'nothing but / no more than'. Stronger and more limiting than だけ.",
+        )
     elif p == "だけ":
-        g, n = "only / just", "Limits to this one thing. Neutral, and used with positive verbs (unlike しか)."
+        g, n = (
+            "only / just",
+            "Limits to this one thing. Neutral, and used with positive verbs (unlike しか).",
+        )
     elif p == "ばかり":
         if _has_conj(prev, "Past"):
             g, n = "just did", "た-form + ばかり: has just finished doing."
         else:
-            g, n = "nothing but", "Only this, and too much of it. Often sounds critical."
+            g, n = (
+                "nothing but",
+                "Only this, and too much of it. Often sounds critical.",
+            )
     elif p == "さえ":
         g, n = "even", "Highlights an extreme example ('even X'). さえ…ば = 'if only'."
     elif p == "こそ":
         g, n = "precisely / it's X that", "Strong emphasis on the word before it."
     elif p == "ので":
-        g, n = "because / since", "Gives a reason in a softer, more objective way than から."
+        g, n = (
+            "because / since",
+            "Gives a reason in a softer, more objective way than から.",
+        )
     elif p == "のに":
         g, n = "even though", "Contrast with surprise or frustration: 'A, and yet B'."
     elif p in ("けど", "けれど", "けれども"):
-        g, n = "but / although", "Contrast. At the end of a sentence it softens it or leaves something unsaid."
+        g, n = (
+            "but / although",
+            "Contrast. At the end of a sentence it softens it or leaves something unsaid.",
+        )
     elif p == "ながら":
-        g, n = "while ~ing", "Verb-stem + ながら: two actions at once. With states it can mean 'although'."
+        g, n = (
+            "while ~ing",
+            "Verb-stem + ながら: two actions at once. With states it can mean 'although'.",
+        )
     elif p in ("ね", "よね"):
-        g, n = "right? / isn't it", "Seeks agreement or shares a feeling with the listener."
+        g, n = (
+            "right? / isn't it",
+            "Seeks agreement or shares a feeling with the listener.",
+        )
     elif p == "よ":
         g, n = "I tell you / you know", "Asserts something the listener may not know."
     elif p == "か":
-        g, n = "? / or / whether", "Sentence end: a question. Mid-sentence: 'or' or 'whether'."
+        g, n = (
+            "? / or / whether",
+            "Sentence end: a question. Mid-sentence: 'or' or 'whether'.",
+        )
     elif p == "かな":
         g, n = "I wonder", "Wondering aloud; soft and casual."
     elif p == "な":
         if pk == "pred" and not nxt:
-            g, n = "don't! / huh", "After a dictionary-form verb at the end: rough prohibition ('don't ~!'). Otherwise casual emphasis like ね."
+            g, n = (
+                "don't! / huh",
+                "After a dictionary-form verb at the end: rough prohibition ('don't ~!'). Otherwise casual emphasis like ね.",
+            )
         else:
-            g, n = "(casual emphasis)", "Casual, often masculine; like ね said to oneself."
+            g, n = (
+                "(casual emphasis)",
+                "Casual, often masculine; like ね said to oneself.",
+            )
     elif p == "ぞ":
         g, n = "(strong assertion)", "Forceful, masculine 'I'm telling you'."
     elif p == "ぜ":
         g, n = "(rough assertion)", "Casual, masculine 'you know / let's'."
     elif p == "わ":
-        g, n = "(soft emphasis)", "Feminine softening in standard speech; plain emphasis in Kansai or rough male speech."
+        g, n = (
+            "(soft emphasis)",
+            "Feminine softening in standard speech; plain emphasis in Kansai or rough male speech.",
+        )
     elif p == "さ":
         g, n = "you know", "Casual filler / emphasis."
     elif p == "って":
-        g, n = "(casual quote / topic)", "Casual と or という ('said that / called'), or a topic marker like は ('speaking of ~')."
+        g, n = (
+            "(casual quote / topic)",
+            "Casual と or という ('said that / called'), or a topic marker like は ('speaking of ~').",
+        )
     elif p == "や":
         g, n = "and (among others)", "Incomplete list: A, B, and things like that."
     elif p == "とか":
         g, n = "and stuff like", "Casual incomplete list; also hedges ('or something')."
     elif p == "など":
-        g, n = "etc. / things like", "Ends an incomplete list; can sound modest or dismissive."
+        g, n = (
+            "etc. / things like",
+            "Ends an incomplete list; can sound modest or dismissive.",
+        )
     elif p == "ほど":
-        g, n = "to the extent / about", "Degree: 'so much that' or 'about'. ～ほど～ない = not as ~ as."
+        g, n = (
+            "to the extent / about",
+            "Degree: 'so much that' or 'about'. ～ほど～ない = not as ~ as.",
+        )
     elif p in ("くらい", "ぐらい"):
-        g, n = "about / at least", "Approximate amount, or a minimum ('at least that much')."
+        g, n = (
+            "about / at least",
+            "Approximate amount, or a minimum ('at least that much').",
+        )
     elif p == "ずつ":
         g, n = "each / at a time", "Even distribution: 一つずつ = one at a time."
     elif p == "でも":
-        g, n = "even / or something", "'Even X', or a soft suggestion 'X or something'. At the start of a sentence: 'but'."
+        g, n = (
+            "even / or something",
+            "'Even X', or a soft suggestion 'X or something'. At the start of a sentence: 'but'.",
+        )
     elif p == "なら":
-        g, n = "if (that's so) / as for", "Conditional based on what was just said or known: 'if it's X, then…'."
+        g, n = (
+            "if (that's so) / as for",
+            "Conditional based on what was just said or known: 'if it's X, then…'.",
+        )
     else:
         return None
     return g, n, extra
@@ -422,8 +655,13 @@ def _senses(ol):
 
 def _parse_entry(dd):
     direct_senses = _senses(dd.first("ol", "gloss-definitions", direct=True))
-    e = {"senses": list(direct_senses),
-         "conj": [], "base": "", "suffix": "", "parts": []}
+    e = {
+        "senses": list(direct_senses),
+        "conj": [],
+        "base": "",
+        "suffix": "",
+        "parts": [],
+    }
 
     sx = dd.first("span", "suffix-desc", direct=True)
     if sx:
@@ -435,9 +673,18 @@ def _parse_entry(dd):
         for cj in conjs.elems("div", "conjugation"):
             props = []
             for pr in cj.elems("div", "conj-prop"):
-                ctype = _clean(pr.first("span", "conj-type").text()) if pr.first("span", "conj-type") else ""
-                props.append((ctype, pr.first("span", "conj-negative") is not None,
-                              pr.first("span", "conj-formal") is not None))
+                ctype = (
+                    _clean(pr.first("span", "conj-type").text())
+                    if pr.first("span", "conj-type")
+                    else ""
+                )
+                props.append(
+                    (
+                        ctype,
+                        pr.first("span", "conj-negative") is not None,
+                        pr.first("span", "conj-formal") is not None,
+                    )
+                )
             if props:
                 e["conj"].append(props)
             g = cj.first("div", "conj-gloss", direct=True)
@@ -460,7 +707,9 @@ def _parse_entry(dd):
         if direct_senses and e["conj"]:
             dtags = _tags({"senses": direct_senses})
             ctypes = [p[0] for alts in e["conj"] for p in alts]
-            if (dtags & _NOUN_TAGS) and not (any(t.startswith("v") for t in dtags) or (dtags & _PRED_TAGS)):
+            if (dtags & _NOUN_TAGS) and not (
+                any(t.startswith("v") for t in dtags) or (dtags & _PRED_TAGS)
+            ):
                 if all(t.startswith("Volitional") for t in ctypes):
                     e["conj"] = []
                     e["base"] = ""
@@ -501,6 +750,7 @@ def _parse_cards(page):
                     cur_dt = None
             if not pairs:
                 continue
+
             # Prefer a conjugated/compound reading when alternative #1 is a bare homograph noun
             # (e.g. 落ち: 1. 落ち [n] vs 2. 落ち [Continuative of 落ちる]), but never let a Volitional
             # homograph override a primary noun (e.g. 向こう: 1. 向こう [n] vs 2. 向こう [Volitional of 向く]).
@@ -508,16 +758,22 @@ def _parse_cards(page):
                 if p["parts"]:
                     return True
                 ctypes = [prop[0] for alts in p["conj"] for prop in alts]
-                return bool(ctypes) and not all(t.startswith("Volitional") for t in ctypes)
+                return bool(ctypes) and not all(
+                    t.startswith("Volitional") for t in ctypes
+                )
 
             c = next((p for p in pairs if _is_promotable(p)), pairs[0])
             if c is not pairs[0] and pairs[0]["senses"]:
                 seen = {s["gloss"] for s in c["senses"]}
-                c["senses"] = c["senses"] + [s for s in pairs[0]["senses"][:1] if s["gloss"] not in seen]
+                c["senses"] = c["senses"] + [
+                    s for s in pairs[0]["senses"][:1] if s["gloss"] not in seen
+                ]
             if c["parts"]:
                 first = c["parts"][0]
                 if not c["senses"]:
-                    c["senses"] = next((p["senses"] for p in c["parts"] if p["senses"]), [])
+                    c["senses"] = next(
+                        (p["senses"] for p in c["parts"] if p["senses"]), []
+                    )
                 if not c["base"]:
                     c["base"] = first["base"] or first["surface"]
             c["part"] = part_idx
@@ -648,7 +904,8 @@ class MyCishu(cishubase):
             elif hasattr(container, "children"):
                 widgets = list(container.children())
             clickables = [
-                w for w in widgets
+                w
+                for w in widgets
                 if w is not skip
                 and getattr(w, "_icon", None) != "fa.times"
                 and getattr(w, "_ToolTip", None) != "关闭"
@@ -710,8 +967,14 @@ class MyCishu(cishubase):
                                 sw.soundbutton,
                                 sw,
                                 lambda sw=sw: (
-                                    sw.searchtext.text() if hasattr(sw, "searchtext") else "",
-                                    getattr(getattr(sw, "wordviewer", None), "save_sentence", None),
+                                    sw.searchtext.text()
+                                    if hasattr(sw, "searchtext")
+                                    else "",
+                                    getattr(
+                                        getattr(sw, "wordviewer", None),
+                                        "save_sentence",
+                                        None,
+                                    ),
                                 ),
                                 gobject,
                             )
@@ -725,8 +988,10 @@ class MyCishu(cishubase):
 
     # ---------------- network ----------------
     def _gtx(self, text):
-        url = ("https://translate.googleapis.com/translate_a/single"
-               "?client=gtx&sl=ja&tl=en&dt=t&q=" + quote(text))
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            "?client=gtx&sl=ja&tl=en&dt=t&q=" + quote(text)
+        )
         try:
             data = self.proxysession.get(url, headers=self.headers, timeout=4).json()
             return "".join(seg[0] for seg in data[0] if seg[0]).strip()
@@ -759,7 +1024,9 @@ class MyCishu(cishubase):
     def _cards(self, clause):
         if clause not in self._clause_cache:
             page = self.proxysession.get(
-                "https://ichi.moe/cl/qr/?q=" + quote(clause), headers=self.headers, timeout=5
+                "https://ichi.moe/cl/qr/?q=" + quote(clause),
+                headers=self.headers,
+                timeout=5,
             ).text
             if len(self._clause_cache) > 32:
                 self._clause_cache.clear()
@@ -778,7 +1045,9 @@ class MyCishu(cishubase):
         def _pick(idx):
             clause = pieces[idx]
             # very short pieces (e.g. "ぽたりと、") lack context: attach the next piece
-            if len(re.sub(r"[、。！？!?…\s]", "", clause)) < 5 and idx + 1 < len(pieces):
+            if len(re.sub(r"[、。！？!?…\s]", "", clause)) < 5 and idx + 1 < len(
+                pieces
+            ):
                 clause += pieces[idx + 1]
             return re.sub(r"[、。！？!?…\s]+$", "", clause.strip())
 
@@ -817,7 +1086,11 @@ class MyCishu(cishubase):
                     return _pick(i)
 
         # Keep sentence context when only a single clause or non-surface lemma was passed
-        return re.sub(r"[、。！？!?…\s]+$", "", sentence.strip()) if len(pieces) == 1 else word
+        return (
+            re.sub(r"[、。！？!?…\s]+$", "", sentence.strip())
+            if len(pieces) == 1
+            else word
+        )
 
     @staticmethod
     def _locate(cards, word):
@@ -827,7 +1100,9 @@ class MyCishu(cishubase):
 
         # Short pure-kana morpheme (e.g. こ in 聞こえてこなかった, た in 作った):
         # check compound part / predicate boundaries before matching mid-word kana in nouns/adverbs.
-        if len(word) <= 2 and all("\u3040" <= ch <= "\u30ff" or ch == "ー" for ch in word):
+        if len(word) <= 2 and all(
+            "\u3040" <= ch <= "\u30ff" or ch == "ー" for ch in word
+        ):
             for i, c in enumerate(cards):
                 if any(p["surface"] == word for p in c["parts"]):
                     return i, i
@@ -852,8 +1127,14 @@ class MyCishu(cishubase):
             idx = [i for i, (a, b) in enumerate(spans) if a < end and b > pos]
             if idx:
                 return idx[0], idx[-1]
-        for i, c in enumerate(cards):  # dictionary-form / UniDic orthBase lookups (e.g. 感じる, 為る)
-            if word == _base(c) or word in c["surface"] or any(word == _base(p) for p in c["parts"]):
+        for i, c in enumerate(
+            cards
+        ):  # dictionary-form / UniDic orthBase lookups (e.g. 感じる, 為る)
+            if (
+                word == _base(c)
+                or word in c["surface"]
+                or any(word == _base(p) for p in c["parts"])
+            ):
                 return i, i
         return None
 
@@ -866,7 +1147,9 @@ class MyCishu(cishubase):
         def same_part(idx):
             return 0 <= idx < n and cards[idx].get("part", 0) == part_id
 
-        def absorb_np(idx):  # pull in compound nouns (顎 + 先) and "Xの" modifiers (俺の顎先)
+        def absorb_np(
+            idx,
+        ):  # pull in compound nouns (顎 + 先) and "Xの" modifiers (俺の顎先)
             while True:
                 if same_part(idx - 1) and _kind(cards[idx - 1]) in ("noun", "num"):
                     idx -= 1
@@ -882,7 +1165,11 @@ class MyCishu(cishubase):
 
         if particle:
             # Step left across stacked particles (e.g. に in にしか, から in からは) before absorbing the noun
-            while same_part(L - 1) and _kind(cards[L - 1]) == "prt" and cards[L - 1]["surface"] not in _FINAL:
+            while (
+                same_part(L - 1)
+                and _kind(cards[L - 1]) == "prt"
+                and cards[L - 1]["surface"] not in _FINAL
+            ):
                 L -= 1
             if same_part(L - 1) and _kind(cards[L - 1]) not in ("prt", None):
                 L = absorb_np(L - 1)
@@ -890,7 +1177,11 @@ class MyCishu(cishubase):
             if particle == "の":
                 if same_part(R + 1):
                     R += 1
-                    while same_part(R + 1) and _kind(cards[R]) in ("noun", "num") and _kind(cards[R + 1]) in ("noun", "num"):
+                    while (
+                        same_part(R + 1)
+                        and _kind(cards[R]) in ("noun", "num")
+                        and _kind(cards[R + 1]) in ("noun", "num")
+                    ):
                         R += 1
             elif particle == "と" and lo > 0 and _kind(cards[lo - 1]) == "adv":
                 pass  # adverbial ぽたりと is complete on its own
@@ -913,15 +1204,25 @@ class MyCishu(cishubase):
                 if same_part(R + 1) and _is_particle(cards[R + 1]):
                     R += 1
             else:
-                if _kind(cards[lo]) == "prt" and same_part(L - 1) and _kind(cards[L - 1]) not in ("prt", None):
+                if (
+                    _kind(cards[lo]) == "prt"
+                    and same_part(L - 1)
+                    and _kind(cards[L - 1]) not in ("prt", None)
+                ):
                     L = absorb_np(L - 1)
                 if same_part(L - 1) and _kind(cards[L - 1]) in ("adv", "num"):
                     L -= 1
-                elif same_part(L - 3) and _kind(cards[L - 1]) == "noun" and cards[L - 2]["surface"] in _CASE:
+                elif (
+                    same_part(L - 3)
+                    and _kind(cards[L - 1]) == "noun"
+                    and cards[L - 2]["surface"] in _CASE
+                ):
                     L -= 1
                 if same_part(L - 2) and cards[L - 1]["surface"] in _CASE:
                     L = absorb_np(L - 2)
-                if same_part(R + 1) and (_is_particle(cards[R + 1]) or _kind(cards[R + 1]) == "exp"):
+                if same_part(R + 1) and (
+                    _is_particle(cards[R + 1]) or _kind(cards[R + 1]) == "exp"
+                ):
                     R += 1
         return L, R
 
@@ -929,8 +1230,16 @@ class MyCishu(cishubase):
     def _senses_html(senses, limit=2):
         out = []
         for s in senses[:limit]:
-            g = s["gloss"] if len(s["gloss"]) <= 90 else s["gloss"][:87].rsplit(";", 1)[0] + "…"
-            note = ' <i style="opacity:.7">({})</i>'.format(html.escape(s["note"])) if s["note"] else ""
+            g = (
+                s["gloss"]
+                if len(s["gloss"]) <= 90
+                else s["gloss"][:87].rsplit(";", 1)[0] + "…"
+            )
+            note = (
+                ' <i style="opacity:.7">({})</i>'.format(html.escape(s["note"]))
+                if s["note"]
+                else ""
+            )
             out.append(html.escape(g) + note)
         return " ; ".join(out)
 
@@ -950,9 +1259,16 @@ class MyCishu(cishubase):
                     info.append(p["senses"][0]["gloss"].split(";")[0])
                 if p["base"] and _base(p) != p["surface"] and ct:
                     info.append("of " + _base(p))
-                bits.append("<b>{}</b>{}".format(
-                    html.escape(p["surface"]),
-                    ' <span style="opacity:.75">({})</span>'.format(html.escape(", ".join(info))) if info else ""))
+                bits.append(
+                    "<b>{}</b>{}".format(
+                        html.escape(p["surface"]),
+                        ' <span style="opacity:.75">({})</span>'.format(
+                            html.escape(", ".join(info))
+                        )
+                        if info
+                        else "",
+                    )
+                )
             return " + ".join(bits)
         ct = _conj_text(c)
         if not ct:
@@ -963,12 +1279,15 @@ class MyCishu(cishubase):
         if L == lo and R == hi:
             return ""
         jp = "".join(
-            ('<u>{}</u>' if lo <= i <= hi else "{}").format(html.escape(cards[i]["surface"]))
+            ("<u>{}</u>" if lo <= i <= hi else "{}").format(
+                html.escape(cards[i]["surface"])
+            )
             for i in range(L, R + 1)
         )
-        en = tr.get("".join(c["surface"] for c in cards[L:R + 1]), "")
+        en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
         return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
-            _LABEL.format("context"), jp, " → " + html.escape(en) if en else "")
+            _LABEL.format("context"), jp, " → " + html.escape(en) if en else ""
+        )
 
     # ---------------- renderers ----------------
     def _remember_tts(self, word, sentence, context_text):
@@ -982,20 +1301,31 @@ class MyCishu(cishubase):
         info = _particle_info(p, prev, nxt, after)
         card = cards[lo]
         L, R = self._window(cards, lo, hi, particle=p)
-        context_text = "".join(c["surface"] for c in cards[L:R + 1]) if (L, R) != (lo, hi) else ""
+        context_text = (
+            "".join(c["surface"] for c in cards[L : R + 1])
+            if (L, R) != (lo, hi)
+            else ""
+        )
         tr = self._translate([context_text] if context_text else [])
         self._remember_tts(word, sentence, context_text or p)
 
         out = [_wrap_open()]
         if info:
             g, n, extra = info
-            out.append('<div><b style="font-size:1.15em">{}</b> <span style="opacity:.6">particle</span> · <b>{}</b></div>'
-                       .format(html.escape(p), html.escape(g)))
+            out.append(
+                '<div><b style="font-size:1.15em">{}</b> <span style="opacity:.6">particle</span> · <b>{}</b></div>'.format(
+                    html.escape(p), html.escape(g)
+                )
+            )
             out.append("<div>{}</div>".format(html.escape(n)))
             if extra:
-                out.append('<div style="opacity:.85">{}</div>'.format(html.escape(extra)))
+                out.append(
+                    '<div style="opacity:.85">{}</div>'.format(html.escape(extra))
+                )
         else:
-            out.append('<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p)))
+            out.append(
+                '<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p))
+            )
             out.append("<div>{}</div>".format(self._senses_html(card["senses"])))
         out.append(self._context_html(cards, L, R, lo, hi, tr))
         out.append("</div>")
@@ -1004,15 +1334,21 @@ class MyCishu(cishubase):
     def _render_word(self, word, sentence, cards, i):
         c = cards[i]
         L, R = self._window(cards, i, i)
-        context_text = "".join(x["surface"] for x in cards[L:R + 1]) if (L, R) != (i, i) else ""
-        tr = self._translate([c["surface"], context_text] if context_text else [c["surface"]])
+        context_text = (
+            "".join(x["surface"] for x in cards[L : R + 1]) if (L, R) != (i, i) else ""
+        )
+        tr = self._translate(
+            [c["surface"], context_text] if context_text else [c["surface"]]
+        )
         en = tr.get(c["surface"], "")
         self._remember_tts(word, sentence, context_text or c["surface"])
 
         out = [_wrap_open()]
         head = '<b style="font-size:1.15em">{}</b>'.format(html.escape(c["surface"]))
         if c["reading"] and c["reading"] != c["surface"]:
-            head += ' <span style="opacity:.6">{}</span>'.format(html.escape(c["reading"]))
+            head += ' <span style="opacity:.6">{}</span>'.format(
+                html.escape(c["reading"])
+            )
         if en:
             head += " → <b>{}</b>".format(html.escape(en))
         out.append("<div>{}</div>".format(head))
@@ -1022,29 +1358,49 @@ class MyCishu(cishubase):
             out.append("<div>{}{}</div>".format(_LABEL.format("form"), form))
         if c["senses"]:
             label = "base" if (c["conj"] or c["parts"]) else "means"
-            out.append("<div>{}{}</div>".format(_LABEL.format(label), self._senses_html(c["senses"])))
+            out.append(
+                "<div>{}{}</div>".format(
+                    _LABEL.format(label), self._senses_html(c["senses"])
+                )
+            )
         out.append(self._context_html(cards, L, R, i, i, tr))
         out.append("</div>")
         return "".join(out)
 
     def _render_selection(self, word, sentence, cards, lo, hi):
         L, R = self._window(cards, lo, hi)
-        context_text = "".join(c["surface"] for c in cards[L:R + 1]) if (L, R) != (lo, hi) else ""
+        context_text = (
+            "".join(c["surface"] for c in cards[L : R + 1])
+            if (L, R) != (lo, hi)
+            else ""
+        )
         tr = self._translate([word, context_text] if context_text else [word])
         self._remember_tts(word, sentence, context_text or word)
 
         out = [_wrap_open()]
         en = tr.get(word, "")
-        out.append('<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
-            html.escape(word), " → <b>{}</b>".format(html.escape(en)) if en else ""))
+        out.append(
+            '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
+                html.escape(word), " → <b>{}</b>".format(html.escape(en)) if en else ""
+            )
+        )
         for j in range(lo, hi + 1):
             c = cards[j]
             if _is_particle(c):
-                info = _particle_info(c["surface"], cards[j - 1] if j else None,
-                                      cards[j + 1] if j + 1 < len(cards) else None, cards[j + 1:])
+                info = _particle_info(
+                    c["surface"],
+                    cards[j - 1] if j else None,
+                    cards[j + 1] if j + 1 < len(cards) else None,
+                    cards[j + 1 :],
+                )
                 if info:
-                    out.append("<div>{}<b>{}</b> — {}</div>".format(
-                        _LABEL.format("particle"), html.escape(c["surface"]), html.escape(info[0] + ": " + info[1])))
+                    out.append(
+                        "<div>{}<b>{}</b> — {}</div>".format(
+                            _LABEL.format("particle"),
+                            html.escape(c["surface"]),
+                            html.escape(info[0] + ": " + info[1]),
+                        )
+                    )
                     continue
             form = self._form_html(c)
             if form:
@@ -1069,8 +1425,9 @@ class MyCishu(cishubase):
         if not hit:
             en = self._translate([word]).get(word, "")
             self._remember_tts(word, sentence, word)
-            return '{}<b>{}</b>{}</div>'.format(
-                _wrap_open(), html.escape(word), " → " + html.escape(en) if en else "")
+            return "{}<b>{}</b>{}</div>".format(
+                _wrap_open(), html.escape(word), " → " + html.escape(en) if en else ""
+            )
 
         lo, hi = hit
         n = len(cards)
@@ -1080,20 +1437,41 @@ class MyCishu(cishubase):
 
         c = cards[lo]
         if c["surface"] == word and _is_particle(c):
-            return self._render_particle(word, sentence, word, cards[lo - 1] if lo else None,
-                                         cards[lo + 1] if lo + 1 < n else None,
-                                         cards[lo + 1:], cards, lo, hi)
+            return self._render_particle(
+                word,
+                sentence,
+                word,
+                cards[lo - 1] if lo else None,
+                cards[lo + 1] if lo + 1 < n else None,
+                cards[lo + 1 :],
+                cards,
+                lo,
+                hi,
+            )
 
         # particle that ichi.moe glued into a compound (e.g. 食べてから)
         if word in _PARTICLES and c["parts"]:
             for k, part in enumerate(c["parts"]):
                 if part["surface"] == word and k > 0:
-                    return self._render_particle(word, sentence, word, c["parts"][k - 1],
-                                                 c["parts"][k + 1] if k + 1 < len(c["parts"])
-                                                 else (cards[lo + 1] if lo + 1 < n else None),
-                                                 cards[lo + 1:], cards, lo, hi)
+                    return self._render_particle(
+                        word,
+                        sentence,
+                        word,
+                        c["parts"][k - 1],
+                        c["parts"][k + 1]
+                        if k + 1 < len(c["parts"])
+                        else (cards[lo + 1] if lo + 1 < n else None),
+                        cards[lo + 1 :],
+                        cards,
+                        lo,
+                        hi,
+                    )
 
         return self._render_word(word, sentence, cards, lo)
 
     def getUrl(self, word: str) -> str:
         return "https://ichi.moe/cl/qr/?q=" + quote(word)
+
+
+# alias MyCishu as Cishu so LunaTranslator's built-in cishu loader can instantiate cishu.readingaid.Cishu
+# keep MyCishu intact so myutils.sentence_breakdown continues importing MyCishu without breaking
