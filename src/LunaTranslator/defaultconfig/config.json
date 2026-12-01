@@ -1677,5 +1677,11 @@
 	"wordlabel": [],
 	"wordlabel2": [],
 	"noundictconfig_ex": [],
-	"extraLangs": []
+	"extraLangs": [],
+	"sentencebreakdown_fontsize": 14,
+	"sentencebreakdown_sentence_scale": 1.05,
+	"sentencebreakdown_block_scale": 1.0,
+	"sentencebreakdown_cishu_scale": 1.0,
+	"sentencebreakdown_ruby_scale": 0.62,
+	"sentencebreakdown_meta_scale": 0.85
 }

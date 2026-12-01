@@ -1473,5 +1473,5 @@ class MyCishu(cishubase):
         return "https://ichi.moe/cl/qr/?q=" + quote(word)
 
 
-# alias MyCishu as Cishu so LunaTranslator's built-in cishu loader can instantiate cishu.readingaid.Cishu
-# keep MyCishu intact so myutils.sentence_breakdown continues importing MyCishu without breaking
+# Alias for built-in cishu loader; sentence_breakdown imports MyCishu directly.
+Cishu = MyCishu

@@ -29,7 +29,6 @@ from gui.usefulwidget import (
 
 
 # Single source of truth for all configurable font-size elements in SentenceBreakdownWindow
-# register all 6 sentencebreakdown_* keys with their default values in defaultconfig/config.json so globalconfig persists them across restarts
 # Each entry: (config_key, label, css_var, is_px, default, min_val, max_val, step)
 _FONT_PREFS = (
     (
