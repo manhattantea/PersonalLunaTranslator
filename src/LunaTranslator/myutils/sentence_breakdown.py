@@ -608,7 +608,6 @@ def _snapshot(breakdowns: List[SentenceBreakdown]) -> List[SentenceBreakdown]:
         SentenceBreakdown(
             sentence=sb.sentence,
             ruby_html=sb.ruby_html,
-            # preserve sentence-level tokens across worker snapshots for clickable sentence headers
             tokens=list(sb.tokens),
             blocks=[replace(b) for b in sb.blocks],
         )
@@ -643,7 +642,6 @@ def build_local_preview(
             SentenceBreakdown(
                 sentence=sentence,
                 ruby_html=make_ruby_html(tokens),
-                # attach MeCab tokens so SentenceBreakdownWindow renders clickable word spans in the sentence header
                 tokens=tokens,
                 blocks=blocks,
             )

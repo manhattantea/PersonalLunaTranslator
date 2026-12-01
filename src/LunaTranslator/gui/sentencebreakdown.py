@@ -272,14 +272,16 @@ class SentenceBreakdownWindow(closeashidewindow):
             gobject.base.read_text(text)
 
     def _js_lookup(self, word: str, sentence: str = "", prototype: str = ""):
-        # resolve lookup target using LunaTranslator's "use dictionary form" preference for searchword
-        # if prototype is non-empty and globalconfig["usewordoriginfor"]["searchword"] is enabled
-            # use prototype as lookup_word so MDict and local dicts match inflected verbs/adjectives
-        # else
-            # use word (surface form) as lookup_word
-
-        # if lookup_word is non-empty and gobject.base.searchwordW exists
-            # emit searchwordW.search_word with word=lookup_word, sentence=sentence or None, checklangs=True
+        use_origin = globalconfig.get("usewordoriginfor", {}).get("searchword", False)
+        lookup_word = prototype if (prototype and use_origin) else word
+        if (
+            lookup_word
+            and getattr(gobject, "base", None)
+            and getattr(gobject.base, "searchwordW", None)
+        ):
+            gobject.base.searchwordW.search_word.emit(
+                dict(word=lookup_word, sentence=sentence or None, checklangs=True)
+            )
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -447,26 +449,40 @@ class SentenceBreakdownWindow(closeashidewindow):
     def _clean_cishu_html(self, raw_html: str) -> str:
         return _STRIP_FONT_CTL_RE.sub("", raw_html or "")
 
-    def _render_tokens_html(
-        self, tokens, sentence: str, fallback_html: str
-    ) -> str:
-        # fallback when MeCab tokens are unavailable (e.g. UniDic missing)
-        # if tokens is empty
-            # return fallback_html unchanged so text still displays cleanly
+    def _render_tokens_html(self, tokens, sentence: str, fallback_html: str) -> str:
+        if not tokens:
+            return fallback_html
 
-        # build inline HTML preserving ruby/furigana per token so only individual words highlight on hover
-        # escape sentence once for data-sentence attributes
+        sent_attr = html.escape(sentence, quote=True)
+        out: List[str] = []
         for tok in tokens:
-            # render single-token display HTML via make_ruby_html([tok]), falling back to html.escape(tok.word)
-            # if tok.isdeli or tok.isshit or tok.word.strip() is empty
-                # append non-clickable display HTML so punctuation never highlights or triggers lookup
-                # continue
+            disp = make_ruby_html([tok]) or html.escape(tok.word)
+            if tok.isdeli or tok.isshit or not (tok.word or "").strip():
+                out.append(disp)
+                continue
 
-            # read tok.prototype (lemma) if present, else empty string
-            # build tooltip: "Look up <word> (<prototype>)" when prototype differs from word, else "Look up <word>"
-            # wrap display HTML in <span class="sb-tok" role="button" tabindex="0"> with data-word, data-proto, data-sentence
-            # bind onclick to sbLookup(this.dataset.word, this.dataset.sentence, this.dataset.proto)
-        # join and return rendered token fragments
+            proto = getattr(tok, "prototype", "") or ""
+            word_attr = html.escape(tok.word, quote=True)
+            proto_attr = html.escape(proto, quote=True)
+            tip_text = (
+                "Look up {} ({})".format(tok.word, proto)
+                if proto and proto != tok.word
+                else "Look up {}".format(tok.word)
+            )
+            tip_attr = html.escape(tip_text, quote=True)
+            out.append(
+                '<span class="sb-tok" role="button" tabindex="0" '
+                'data-word="{w}" data-proto="{p}" data-sentence="{s}" '
+                'onclick="sbLookup(this.dataset.word,this.dataset.sentence,this.dataset.proto)" '
+                'title="{tip}">{disp}</span>'.format(
+                    w=word_attr,
+                    p=proto_attr,
+                    s=sent_attr,
+                    tip=tip_attr,
+                    disp=disp,
+                )
+            )
+        return "".join(out)
 
     def _render_document_html(self) -> str:
         vars_css = ";".join(
@@ -503,8 +519,11 @@ class SentenceBreakdownWindow(closeashidewindow):
                 sent_attr = html.escape(sb.sentence, quote=True)
                 block_cards: List[str] = []
                 for block in sb.blocks:
-                    # render individually hoverable/clickable tokens for block title instead of one whole-block link
-                    # call self._render_tokens_html(block.tokens, block.sentence, block.ruby_html or html.escape(block.text))
+                    blk_disp = self._render_tokens_html(
+                        block.tokens,
+                        block.sentence,
+                        block.ruby_html or html.escape(block.text),
+                    )
                     blk_attr = html.escape(block.text, quote=True)
                     blk_sent_attr = html.escape(block.sentence, quote=True)
 
@@ -526,16 +545,48 @@ class SentenceBreakdownWindow(closeashidewindow):
                             tok_summary or html.escape(block.text)
                         )
 
-                    # render block card header with tokenized title on left and vertical .sb-actions stack on right
-                    # title uses <span class="sb-block-title"> wrapping tokenized spans (no whole-block anchor)
-                    # .sb-actions sits pinned to far right: top button is speaker emoji (&#128266;, title "Speak block") calling sbSpeak(block.text)
-                    # directly below speaker button is book emoji (&#128214;, title "Look up full block") calling sbLookup(block.text, block.sentence, "")
-                    # render block body below header inside .sb-block-body
+                    block_cards.append(
+                        '<div class="sb-block">'
+                        '<div class="sb-block-head">'
+                        '<span class="sb-block-title">{disp}</span>'
+                        '<div class="sb-actions">'
+                        '<button class="sb-btn" type="button" data-text="{w}" '
+                        'onclick="sbSpeak(this.dataset.text)" title="Speak block">&#128266;</button>'
+                        '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" '
+                        "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'')\" "
+                        'title="Look up full block">&#128214;</button>'
+                        "</div>"
+                        "</div>"
+                        '<div class="sb-block-body">{body}</div>'
+                        "</div>".format(
+                            w=blk_attr,
+                            s=blk_sent_attr,
+                            disp=blk_disp,
+                            body=body,
+                        )
+                    )
 
-                # render sentence card header with #idx badge on left, tokenized .sb-sentence-text in middle, and .sb-actions stack on far right
-                # .sb-actions top button is speaker emoji (&#128266;, title "Speak sentence") calling sbSpeak(sb.sentence)
-                # directly below speaker button is book emoji (&#128214;, title "Look up full sentence") calling sbLookup(sb.sentence, sb.sentence, "")
-                # render block_cards inside .sb-blocks below header
+                parts.append(
+                    '<section class="sb-sentence">'
+                    '<header class="sb-sentence-head">'
+                    '<span class="sb-badge">#{idx}</span>'
+                    '<span class="sb-sentence-text">{disp}</span>'
+                    '<div class="sb-actions">'
+                    '<button class="sb-btn" type="button" data-text="{s}" '
+                    'onclick="sbSpeak(this.dataset.text)" title="Speak sentence">&#128266;</button>'
+                    '<button class="sb-btn" type="button" data-word="{s}" data-sentence="{s}" '
+                    "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'')\" "
+                    'title="Look up full sentence">&#128214;</button>'
+                    "</div>"
+                    "</header>"
+                    '<div class="sb-blocks">{blocks}</div>'
+                    "</section>".format(
+                        idx=s_idx + 1,
+                        disp=sent_disp,
+                        s=sent_attr,
+                        blocks="".join(block_cards),
+                    )
+                )
 
         return (
             '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
@@ -555,12 +606,6 @@ class SentenceBreakdownWindow(closeashidewindow):
             "border:1px solid var(--warn-bd);font-size:calc(1em * var(--sb-meta-scale));}"
             ".sb-sentence{background:var(--card);border:1px solid var(--border);"
             "border-radius:8px;padding:10px 12px;}"
-            # CSS updates for tokenized lookup and vertical action button stack:
-            # .sb-sentence-head and .sb-block-head use align-items:flex-start so 2-button vertical stack stays aligned at top-right
-            # .sb-actions: display:flex; flex-direction:column; align-items:center; gap:2px; flex:0 0 auto
-            # .sb-tok: cursor:pointer; border-radius:3px; padding:0 1px; transition:background 0.1s, color 0.1s
-            # .sb-tok:hover: color:var(--accent); background:rgba(59,130,246,0.14); text-decoration:underline
-            # remove whole-block .sb-block-title:hover highlight so only individual .sb-tok spans highlight on hover
             ".sb-sentence-head{display:flex;align-items:flex-start;gap:8px;padding-bottom:8px;"
             "border-bottom:1px solid var(--border);margin-bottom:8px;}"
             ".sb-badge{font-size:calc(1em * var(--sb-meta-scale));font-weight:600;color:var(--accent);flex:0 0 auto;}"
@@ -571,6 +616,9 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-block-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:2px;}"
             ".sb-block-title{color:var(--fg);text-decoration:none;font-weight:600;"
             "font-size:calc(1em * var(--sb-block-scale));flex:1 1 auto;}"
+            ".sb-actions{display:flex;flex-direction:column;align-items:center;gap:2px;flex:0 0 auto;}"
+            ".sb-tok{cursor:pointer;border-radius:3px;padding:0 1px;transition:background 0.1s,color 0.1s;}"
+            ".sb-tok:hover{color:var(--accent);background:rgba(59,130,246,0.14);text-decoration:underline;}"
             ".sb-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:calc(1em * var(--sb-meta-scale));flex:0 0 auto;}"
             ".sb-btn:hover{background:var(--border);color:var(--fg);}"
@@ -584,7 +632,6 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbSpeak(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_speak)window.LUNAJSObject.luna_sb_speak(t);"
             "else if(window.luna_sb_speak)window.luna_sb_speak(t);}"
-            # update JS sbLookup(w, s, p) to forward optional prototype p (defaulting to '') to luna_sb_lookup(w, s||'', p||'')
             "function sbLookup(w,s,p){if(!w)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_lookup)window.LUNAJSObject.luna_sb_lookup(w,s||'',p||'');"
             "else if(window.luna_sb_lookup)window.luna_sb_lookup(w,s||'',p||'');}"

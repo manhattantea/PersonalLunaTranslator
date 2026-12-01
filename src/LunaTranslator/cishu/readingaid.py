@@ -23,11 +23,8 @@ from cishu.cishubase import cishubase
 FONT_SIZE = 14  # Base font size in px (try 12–20; headlines/labels scale with it)
 LINE_HEIGHT = 1.5  # Line spacing multiplier
 SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of the popup
-AUDIO_PLAYS_CONTEXT = (
-    True  # LunaTranslator's audio button (🎵) reads the "context" phrase
-)
-# disable searchbox rewriting so Look Up Word keeps the exact clicked or typed query instead of replacing it with context_text
-SET_SEARCHBOX_TO_CONTEXT = False  # Keep disabled; mutating searchtext hijacks Look Up Word and re-adds particles on manual re-search
+AUDIO_PLAYS_CONTEXT = False
+SET_SEARCHBOX_TO_CONTEXT = False
 
 
 # --------------------------------------------------------------------------- #
@@ -956,7 +953,6 @@ class MyCishu(cishubase):
                     windows = [base_sw] + list(getattr(base_sw, "cachenewwindow", []))
                     for sw in windows:
                         _record(sw)
-                        # do not mutate sw.searchtext; Look Up Word search box must stay strictly one-shot and user-editable
                         if AUDIO_PLAYS_CONTEXT and hasattr(sw, "soundbutton"):
                             cls._hook_music_btn(
                                 sw.soundbutton,

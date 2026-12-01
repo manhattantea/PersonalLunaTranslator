@@ -249,8 +249,11 @@ def initinternal(self, names):
 
         return D_getIconButton(callback=functools.partial(__, cishu))
 
-    # MDict（离线）融入列表排最前：其下载图标展开卡顶的资源下载面板
-    for cishu in ["mdict"] + list(names):
+    # MDict（离线）融入列表排最前：其下载图标展开卡顶的资源下载面板；自定义排最后
+    ordered_names = [n for n in names if n != "selfbuild"] + (
+        ["selfbuild"] if "selfbuild" in names else []
+    )
+    for cishu in ["mdict"] + ordered_names:
         which = cishuexits(cishu)
         if not which:
             continue
@@ -561,7 +564,9 @@ def setTabcishu_l(self):
                     ],
                     globalconfig,
                     "hira_vis_type",
-                    callback=lambda _: gobject.base.translation_ui.translate_text.refreshcontent(),
+                    callback=lambda _: (
+                        gobject.base.translation_ui.translate_text.refreshcontent()
+                    ),
                     default=0,
                 ),
                 "",
