@@ -1,7 +1,9 @@
 
-A personal lunatranslator featuring sentence breakdowns via ichimoe.
+A personal lunatranslator featuring sentence breakdowns via ichimoe. Be sure to install unidict tokenizer in settings, it has a variety of features for searching and selecting different parts of sentences and seeing previews. Let me know what would you like to see changed if needed or any bugs.
 
+Obviously vibecoded but I made sure to test it so the experience isn't janky or bad.
 
+![](assets/image-20261202-201547.png)
 
 ### 简体中文  | [English](README_en.md) | [繁體中文](https://docs.lunatranslator.org/cht/) | [한국어](https://docs.lunatranslator.org/ko/) | [日本語](https://docs.lunatranslator.org/ja/) | [Tiếng Việt](https://docs.lunatranslator.org/vi/) | [Русский язык](https://docs.lunatranslator.org/ru/)
 

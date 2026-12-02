@@ -1266,15 +1266,104 @@ class MyCishu(cishubase):
             return ""
         return "<b>{}</b> → {}".format(html.escape(_base(c)), html.escape(ct))
 
+    @staticmethod
+    def _ruby_html(surface, reading, underline=False):
+        # Lazy import to avoid circular import: sentence_breakdown imports readingaid.
+        from myutils.sentence_breakdown import _contains_kanji
+
+        rd = (reading or "").strip()
+        if not _contains_kanji(surface) or not rd or rd == surface:
+            res = html.escape(surface)
+            return "<u>{}</u>".format(res) if underline else res
+
+        def _to_hira(s):
+            return "".join(
+                chr(ord(ch) - 0x60) if "\u30a1" <= ch <= "\u30f6" else ch for ch in s
+            )
+
+        def _is_kana(ch):
+            return (
+                ("\u3041" <= ch <= "\u3096")
+                or ("\u30a1" <= ch <= "\u30f6")
+                or ch == "\u30fc"
+            )
+
+        norm_s = _to_hira(surface)
+        norm_r = _to_hira(rd)
+
+        runs = []
+        for ch, nch in zip(surface, norm_s):
+            kind = _is_kana(ch)
+            if runs and runs[-1][0] == kind:
+                runs[-1][1].append(ch)
+                runs[-1][2].append(nch)
+            else:
+                runs.append((kind, [ch], [nch]))
+        runs = [(k, "".join(orig), "".join(norm)) for k, orig, norm in runs]
+
+        pat_parts = []
+        for kind, _orig, norm in runs:
+            if kind:
+                pat_parts.append(re.escape(norm))
+            else:
+                pat_parts.append("(.+?)")
+
+        m = re.fullmatch("".join(pat_parts), norm_r)
+        if m:
+            out = []
+            grp = 1
+            for kind, orig, _norm in runs:
+                if kind:
+                    out.append(html.escape(orig))
+                else:
+                    s_i, e_i = m.span(grp)
+                    grp += 1
+                    out.append(
+                        '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                            html.escape(orig), html.escape(rd[s_i:e_i])
+                        )
+                    )
+            res = "".join(out)
+        else:
+            p = 0
+            max_p = min(len(norm_s), len(norm_r))
+            while p < max_p and _is_kana(surface[p]) and norm_s[p] == norm_r[p]:
+                p += 1
+            q = 0
+            while (
+                p + q < len(norm_s)
+                and p + q < len(norm_r)
+                and _is_kana(surface[len(surface) - 1 - q])
+                and norm_s[len(norm_s) - 1 - q] == norm_r[len(norm_r) - 1 - q]
+            ):
+                q += 1
+            s_mid = surface[p : len(surface) - q]
+            r_mid = rd[p : len(rd) - q]
+            if s_mid and r_mid:
+                res = (
+                    html.escape(surface[:p])
+                    + '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                        html.escape(s_mid), html.escape(r_mid)
+                    )
+                    + html.escape(surface[len(surface) - q :] if q else "")
+                )
+            else:
+                res = '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                    html.escape(surface), html.escape(rd)
+                )
+        return "<u>{}</u>".format(res) if underline else res
+
     def _context_html(self, cards, L, R, lo, hi, tr):
         if L == lo and R == hi:
             return ""
-        jp = "".join(
-            ("<u>{}</u>" if lo <= i <= hi else "{}").format(
-                html.escape(cards[i]["surface"])
+
+        parts = [
+            self._ruby_html(
+                cards[i]["surface"], cards[i].get("reading"), underline=(lo <= i <= hi)
             )
             for i in range(L, R + 1)
-        )
+        ]
+        jp = "".join(parts)
         en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
         return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
             _LABEL.format("context"), jp, " → " + html.escape(en) if en else ""
@@ -1335,11 +1424,8 @@ class MyCishu(cishubase):
         self._remember_tts(word, sentence, context_text or c["surface"])
 
         out = [_wrap_open()]
-        head = '<b style="font-size:1.15em">{}</b>'.format(html.escape(c["surface"]))
-        if c["reading"] and c["reading"] != c["surface"]:
-            head += ' <span style="opacity:.6">{}</span>'.format(
-                html.escape(c["reading"])
-            )
+        head_tok = self._ruby_html(c["surface"], c.get("reading"))
+        head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
         if en:
             head += " → <b>{}</b>".format(html.escape(en))
         out.append("<div>{}</div>".format(head))
@@ -1370,9 +1456,19 @@ class MyCishu(cishubase):
 
         out = [_wrap_open()]
         en = tr.get(word, "")
+
+        span_text = "".join(c["surface"] for c in cards[lo : hi + 1])
+        if "".join(span_text.split()) == "".join(word.split()):
+            head_parts = [
+                self._ruby_html(c["surface"], c.get("reading"))
+                for c in cards[lo : hi + 1]
+            ]
+            head_html = "".join(head_parts)
+        else:
+            head_html = html.escape(word)
         out.append(
             '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
-                html.escape(word), " → <b>{}</b>".format(html.escape(en)) if en else ""
+                head_html, " → <b>{}</b>".format(html.escape(en)) if en else ""
             )
         )
         for j in range(lo, hi + 1):

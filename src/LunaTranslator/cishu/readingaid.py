@@ -160,6 +160,32 @@ def _conj_text(entry):
     return " → ".join(layers)
 
 
+def _verb_class(c):
+    if not c or _is_particle(c):
+        return ""
+    tags = _tags(c)
+    if not any(t.startswith("v") for t in tags) and c.get("parts"):
+        tags = _tags(c["parts"][0])
+    if any(t.startswith("v1") for t in tags):
+        return "Ichidan"
+    if any(t.startswith("v5") for t in tags):
+        return "Godan"
+    if "vk" in tags:
+        return "Kuru verb"
+    if "vs-i" in tags or "vs-s" in tags or ("vs" in tags and c.get("conj")):
+        return "Suru verb"
+    return ""
+
+
+def _verb_badge_html(vcls):
+    if not vcls:
+        return ""
+    return (
+        ' <span style="font-size:.78em;padding:1px 5px;border-radius:4px;'
+        'border:1px solid currentColor;opacity:.75;vertical-align:middle;">{}</span>'
+    ).format(html.escape(vcls))
+
+
 # --------------------------------------------------------------------------- #
 # Word classification helpers
 # --------------------------------------------------------------------------- #
@@ -1269,12 +1295,23 @@ class MyCishu(cishubase):
     def _context_html(self, cards, L, R, lo, hi, tr):
         if L == lo and R == hi:
             return ""
-        jp = "".join(
-            ("<u>{}</u>" if lo <= i <= hi else "{}").format(
-                html.escape(cards[i]["surface"])
-            )
-            for i in range(L, R + 1)
-        )
+        # Lazy import to avoid circular import: sentence_breakdown imports readingaid.
+        from myutils.sentence_breakdown import _contains_kanji
+
+        parts = []
+        for i in range(L, R + 1):
+            surface = cards[i]["surface"]
+            reading = (cards[i].get("reading") or "").strip()
+            tok = ("<u>{}</u>" if lo <= i <= hi else "{}").format(html.escape(surface))
+            if _contains_kanji(surface) and reading and reading != surface:
+                parts.append(
+                    '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                        tok, html.escape(reading)
+                    )
+                )
+            else:
+                parts.append(tok)
+        jp = "".join(parts)
         en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
         return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
             _LABEL.format("context"), jp, " → " + html.escape(en) if en else ""
@@ -1335,11 +1372,20 @@ class MyCishu(cishubase):
         self._remember_tts(word, sentence, context_text or c["surface"])
 
         out = [_wrap_open()]
-        head = '<b style="font-size:1.15em">{}</b>'.format(html.escape(c["surface"]))
-        if c["reading"] and c["reading"] != c["surface"]:
-            head += ' <span style="opacity:.6">{}</span>'.format(
-                html.escape(c["reading"])
+        from myutils.sentence_breakdown import _contains_kanji
+
+        surf = c["surface"]
+        rd = (c.get("reading") or "").strip()
+        if _contains_kanji(surf) and rd and rd != surf:
+            head_tok = (
+                '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                    html.escape(surf), html.escape(rd)
+                )
             )
+        else:
+            head_tok = html.escape(surf)
+        head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
+        head += _verb_badge_html(_verb_class(c))
         if en:
             head += " → <b>{}</b>".format(html.escape(en))
         out.append("<div>{}</div>".format(head))
@@ -1370,9 +1416,29 @@ class MyCishu(cishubase):
 
         out = [_wrap_open()]
         en = tr.get(word, "")
+        # Lazy import to avoid circular import: sentence_breakdown imports readingaid.
+        from myutils.sentence_breakdown import _contains_kanji
+
+        span_text = "".join(c["surface"] for c in cards[lo : hi + 1])
+        if "".join(span_text.split()) == "".join(word.split()):
+            head_parts = []
+            for c in cards[lo : hi + 1]:
+                surf = c["surface"]
+                rd = (c.get("reading") or "").strip()
+                if _contains_kanji(surf) and rd and rd != surf:
+                    head_parts.append(
+                        '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
+                            html.escape(surf), html.escape(rd)
+                        )
+                    )
+                else:
+                    head_parts.append(html.escape(surf))
+            head_html = "".join(head_parts)
+        else:
+            head_html = html.escape(word)
         out.append(
             '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
-                html.escape(word), " → <b>{}</b>".format(html.escape(en)) if en else ""
+                head_html, " → <b>{}</b>".format(html.escape(en)) if en else ""
             )
         )
         for j in range(lo, hi + 1):
@@ -1394,8 +1460,21 @@ class MyCishu(cishubase):
                     )
                     continue
             form = self._form_html(c)
+            vcls = _verb_class(c)
             if form:
-                out.append("<div>{}{}</div>".format(_LABEL.format("form"), form))
+                out.append(
+                    "<div>{}{}{}</div>".format(
+                        _LABEL.format("form"), form, _verb_badge_html(vcls)
+                    )
+                )
+            elif vcls:
+                out.append(
+                    "<div>{}<b>{}</b>{}</div>".format(
+                        _LABEL.format("verb"),
+                        html.escape(c["surface"]),
+                        _verb_badge_html(vcls),
+                    )
+                )
         out.append(self._context_html(cards, L, R, lo, hi, tr))
         out.append("</div>")
         return "".join(out)

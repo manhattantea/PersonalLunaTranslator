@@ -104,12 +104,6 @@ _FONT_PREFS = (
     ),
 )
 
-_RANGE_MODES = (
-    ("underbar", "Under-token bar"),
-    ("toggle", "Topbar Range toggle"),
-    ("both", "Both (bar + toggle)"),
-)
-
 
 class SentenceBreakdownFontDialog(LDialog):
     def __init__(self, parent: "SentenceBreakdownWindow") -> None:
@@ -135,23 +129,6 @@ class SentenceBreakdownFontDialog(LDialog):
             widgets[cfg_key] = spin
             form.addRow(label, spin)
 
-        mode_combo = QComboBox(self)
-        cur_mode = globalconfig.get("sentencebreakdown_range_mode", "underbar")
-        cur_idx = 0
-        for idx, (mode_val, mode_label) in enumerate(_RANGE_MODES):
-            mode_combo.addItem(mode_label, mode_val)
-            if mode_val == cur_mode:
-                cur_idx = idx
-        mode_combo.setCurrentIndex(cur_idx)
-
-        def _on_mode_change(idx: int):
-            if 0 <= idx < len(_RANGE_MODES):
-                globalconfig["sentencebreakdown_range_mode"] = _RANGE_MODES[idx][0]
-                parent._apply_range_mode_setting()
-
-        mode_combo.currentIndexChanged.connect(_on_mode_change)
-        form.addRow("Token range mode", mode_combo)
-
         reset_btn = QPushButton("Reset Defaults", self)
 
         def _reset():
@@ -170,12 +147,7 @@ class SentenceBreakdownFontDialog(LDialog):
                 w.blockSignals(True)
                 w.setValue(int(default) if is_px else float(default))
                 w.blockSignals(False)
-            globalconfig["sentencebreakdown_range_mode"] = "underbar"
-            mode_combo.blockSignals(True)
-            mode_combo.setCurrentIndex(0)
-            mode_combo.blockSignals(False)
             parent._apply_font_prefs()
-            parent._apply_range_mode_setting()
 
         reset_btn.clicked.connect(_reset)
         btn_row = QHBoxLayout()
@@ -220,8 +192,6 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._cancel_event = threading.Event()
         self._render_busy = False
         self._pending_html: Optional[str] = None
-        self._range_mode = False
-        self.btn_range: Optional[QPushButton] = None
         self.status_label: Optional[QLabel] = None
         self.webview: Optional[auto_select_webview] = None
         # dedicated second Look Up Word window for single tokenized words/kanji (independent position & dictionary filter from main searchwordW)
@@ -260,21 +230,6 @@ class SentenceBreakdownWindow(closeashidewindow):
         auto_sw.setToolTip("Auto-update on new hooked text")
         bar_layout.addWidget(auto_lbl)
         bar_layout.addWidget(auto_sw)
-
-        self.btn_range = QPushButton("Range", topbar)
-        self.btn_range.setCheckable(True)
-        self.btn_range.setMinimumSize(54, 26)
-        self.btn_range.setStyleSheet(
-            "QPushButton{padding: 2px 8px; font-weight: 600;}"
-            "QPushButton:checked{background: #3b82f6; color: white; border-radius: 4px;}"
-        )
-        self.btn_range.setToolTip("2-click token range lookup")
-        self.btn_range.toggled.connect(self._on_range_toggled)
-        self.btn_range.setVisible(
-            globalconfig.get("sentencebreakdown_range_mode", "underbar")
-            in ("toggle", "both")
-        )
-        bar_layout.addWidget(self.btn_range)
 
         btn_smaller = QPushButton("A-", topbar)
         btn_smaller.setMinimumSize(38, 26)
@@ -317,6 +272,7 @@ class SentenceBreakdownWindow(closeashidewindow):
         self.webview = auto_select_webview(central, dyna=True)
         self.webview.bind("luna_sb_speak", self._js_speak)
         self.webview.bind("luna_sb_lookup", self._js_lookup)
+        self.webview.bind("luna_sb_copy", self._js_copy)
 
         root_layout.addWidget(topbar)
         root_layout.addWidget(self.webview, 1)
@@ -327,6 +283,13 @@ class SentenceBreakdownWindow(closeashidewindow):
     def _js_speak(self, text: str):
         if text and getattr(gobject, "base", None):
             gobject.base.read_text(text)
+
+    def _js_copy(self, text: str):
+        if not text:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
 
     def _get_token_searchword_window(self):
         if self._token_searchwordW is None and getattr(gobject, "base", None):
@@ -443,33 +406,6 @@ class SentenceBreakdownWindow(closeashidewindow):
             )
         )
 
-    def _on_range_toggled(self, checked: bool):
-        self._range_mode = bool(checked)
-        if self.webview is not None:
-            self.webview.eval(
-                "if(window.sbSetRangeMode)sbSetRangeMode({});".format(
-                    "true" if self._range_mode else "false"
-                )
-            )
-
-    def _apply_range_mode_setting(self):
-        mode = globalconfig.get("sentencebreakdown_range_mode", "underbar")
-        show_toggle = mode in ("toggle", "both")
-        if self.btn_range is not None:
-            self.btn_range.setVisible(show_toggle)
-            if not show_toggle and self.btn_range.isChecked():
-                self.btn_range.setChecked(False)
-        if not show_toggle:
-            self._range_mode = False
-        if self.webview is not None:
-            self.webview.eval(
-                "if(window.sbSetRangeUiMode)sbSetRangeUiMode({});".format(
-                    json.dumps(mode)
-                )
-            )
-            if not show_toggle:
-                self.webview.eval("if(window.sbSetRangeMode)sbSetRangeMode(false);")
-
     def _start_analysis(self, text: str):
         self._ensure_loaded()
         self._cancel_event.set()
@@ -559,6 +495,23 @@ class SentenceBreakdownWindow(closeashidewindow):
     def _clean_cishu_html(self, raw_html: str) -> str:
         return _STRIP_FONT_CTL_RE.sub("", raw_html or "")
 
+    @staticmethod
+    def _token_verb_class(tok) -> str:
+        if getattr(tok, "wordclass", "") != "動詞":
+            return ""
+        for item in getattr(tok, "info", None) or ():
+            if not isinstance(item, str):
+                continue
+            if item.startswith("五段"):
+                return "Godan"
+            if item.startswith("上一段") or item.startswith("下一段"):
+                return "Ichidan"
+            if item.startswith("サ行変格"):
+                return "Suru verb"
+            if item.startswith("カ行変格"):
+                return "Kuru verb"
+        return ""
+
     def _render_tokens_html(
         self, tokens, sentence: str, fallback_html: str, scope_id: str = ""
     ) -> str:
@@ -588,12 +541,17 @@ class SentenceBreakdownWindow(closeashidewindow):
                 if proto and proto != tok.word
                 else "Look up {}".format(tok.word)
             )
+            vcls = self._token_verb_class(tok)
+            if vcls:
+                tip_text += " · " + vcls
             tip_attr = html.escape(tip_text, quote=True)
             if scope_attr:
                 tok_span = (
                     '<span class="sb-tok" role="button" tabindex="0" '
                     'data-word="{w}" data-proto="{p}" '
-                    "onclick=\"sbTokClick(event,'{sc}',{ti},this)\" "
+                    "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
+                    "ondblclick=\"sbTokDblClick(event,'{sc}',{ti})\" "
+                    'onclick="event.stopPropagation()" '
                     'title="{tip}">{disp}</span>'.format(
                         sc=scope_attr,
                         ti=t_idx,
@@ -604,13 +562,17 @@ class SentenceBreakdownWindow(closeashidewindow):
                     )
                 )
                 out.append(
-                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" '
-                    "onmouseenter=\"sbTokRangeHover('{sc}',{ti})\">"
+                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}" '
+                    "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\">"
                     "{tok}"
                     '<span class="sb-tok-bar" role="button" tabindex="-1" '
-                    "onclick=\"event.stopPropagation();sbTokRangeClick('{sc}',{ti})\" "
-                    'title="Click two bars to look up a token range"></span>'
-                    "</span>".format(sc=scope_attr, ti=t_idx, w=word_attr, tok=tok_span)
+                    "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
+                    "ondblclick=\"sbTokDblClick(event,'{sc}',{ti})\" "
+                    'onclick="event.stopPropagation()" '
+                    'title="Click for single word, drag for range, or drag endpoints to adjust"></span>'
+                    "</span>".format(
+                        sc=scope_attr, ti=t_idx, w=word_attr, p=proto_attr, tok=tok_span
+                    )
                 )
             else:
                 out.append(
@@ -695,11 +657,15 @@ class SentenceBreakdownWindow(closeashidewindow):
 
                     block_cards.append(
                         '<div class="sb-block" data-sidx="{sidx}" data-bidx="{bidx}" data-text="{w}" '
-                        'onclick="sbBlockClick(event,{sidx},{bidx})" '
-                        'onmouseenter="sbRangeHover({sidx},{bidx})">'
+                        'onmousedown="sbBlockRangeDown(event,{sidx},{bidx})" '
+                        'onmouseenter="sbBlockRangeEnter({sidx},{bidx})" '
+                        'ondblclick="sbBlockDblClick(event,{sidx},{bidx})">'
                         '<div class="sb-block-head">'
                         '<span class="sb-block-title" onmouseleave="sbTokRangeLeave(\'{bscope}\')">{disp}</span>'
                         '<div class="sb-actions">'
+                        '<button class="sb-btn" type="button" data-text="{w}" '
+                        "onclick=\"event.stopPropagation();sbCopyScope('{bscope}',this.dataset.text)\" "
+                        'title="Copy selected range (or full block)">&#9986;</button>'
                         '<button class="sb-btn" type="button" data-text="{w}" '
                         'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" title="Speak block">&#128266;</button>'
                         '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" '
@@ -726,15 +692,17 @@ class SentenceBreakdownWindow(closeashidewindow):
                     '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\')">{disp}</span>'
                     '<div class="sb-actions">'
                     '<button class="sb-btn" type="button" data-text="{s}" '
+                    "onclick=\"event.stopPropagation();sbCopyScope('{sscope}',this.dataset.text)\" "
+                    'title="Copy selected range (or full sentence)">&#9986;</button>'
+                    '<button class="sb-btn" type="button" data-text="{s}" '
                     'onclick="sbSpeak(this.dataset.text)" title="Speak sentence">&#128266;</button>'
                     '<button class="sb-btn" type="button" data-word="{s}" data-sentence="{s}" '
                     "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'','phrase')\" "
                     'title="Look up full sentence">&#128214;</button>'
                     "</div>"
                     "</header>"
-                    '<div class="sb-blocks" onmouseleave="sbRangeLeave({sidx})">{blocks}</div>'
+                    '<div class="sb-blocks">{blocks}</div>'
                     "</section>".format(
-                        sidx=s_idx,
                         sscope=sent_scope,
                         idx=s_idx + 1,
                         disp=sent_disp,
@@ -746,10 +714,12 @@ class SentenceBreakdownWindow(closeashidewindow):
         return (
             '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
             ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;--block:#fafbfc;"
-            "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;--warn-bg:#fff7e6;--warn-bd:#f5c26b;}"
+            "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;--warn-bg:#fff7e6;--warn-bd:#f5c26b;"
+            "--tokbar-idle:#C5E1F7;}"
             "@media (prefers-color-scheme: dark){"
             ":root{--bg:#16181d;--card:#1f232b;--block:#262b35;--fg:#e6eaf0;--muted:#9aa4b2;"
-            "--border:#323846;--accent:#60a5fa;--warn-bg:#332814;--warn-bd:#926a1c;}}"
+            "--border:#323846;--accent:#60a5fa;--warn-bg:#332814;--warn-bd:#926a1c;"
+            "--tokbar-idle:rgba(197,225,247,0.45);}}"
             "*{box-sizing:border-box;}"
             "body{margin:0;padding:12px;background:var(--bg);color:var(--fg);"
             "font-family:system-ui,-apple-system,'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;"
@@ -779,19 +749,9 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:calc(1em * var(--sb-meta-scale));flex:0 0 auto;}"
             ".sb-btn:hover{background:var(--border);color:var(--fg);}"
-            ".sb-block.sb-range-anchor,.sb-block.sb-range-selected{"
+            ".sb-block.sb-range-selected{"
             "border-color:var(--accent);background:rgba(59,130,246,0.11);}"
-            ".sb-block.sb-range-preview{"
-            "border-color:var(--accent);border-style:dashed;border-left-style:solid;"
-            "background:rgba(59,130,246,0.06);}"
-            "#sb-range-bar{display:none;position:fixed;left:12px;right:12px;bottom:10px;z-index:20;"
-            "background:var(--card);border:1px solid var(--accent);border-radius:8px;"
-            "padding:6px 10px;box-shadow:0 4px 16px rgba(0,0,0,0.18);"
-            "align-items:center;gap:8px;font-size:calc(1em * var(--sb-meta-scale));}"
-            "#sb-range-bar.sb-show{display:flex;}"
-            ".sb-range-label{font-weight:600;color:var(--accent);flex:0 0 auto;}"
-            ".sb-range-text{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}"
-            ".sb-range-btns{display:flex;align-items:center;gap:4px;flex:0 0 auto;}"
+            ".sb-block.sb-range-edge{cursor:ns-resize;}"
             ".sb-block-body .lunabare{padding:2px 0 !important;"
             "font-size:calc(var(--sb-fs) * var(--sb-cishu-scale)) !important;}"
             ".sb-muted{color:var(--muted);font-size:calc(1em * var(--sb-meta-scale));padding:2px 0;}"
@@ -804,42 +764,19 @@ class SentenceBreakdownWindow(closeashidewindow):
             "height:var(--sb-tokbar-h,9px);cursor:pointer;border-radius:2px;}"
             ".sb-tok-bar::after{content:'';position:absolute;left:0;right:0;top:50%;"
             "transform:translateY(-50%);height:max(2px,calc(var(--sb-tokbar-h,9px) * 0.35));"
-            "border-radius:2px;background:var(--border);transition:background 0.1s,height 0.1s;}"
+            "border-radius:2px;background:var(--tokbar-idle);transition:background 0.1s,height 0.1s;}"
+            "body.sb-dragging{user-select:none;-webkit-user-select:none;}"
             ".sb-tok-bar:hover::after{background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
-            "body.sb-mode-toggle .sb-tok-wrap{padding-bottom:0;margin-bottom:0;}"
-            "body.sb-mode-toggle .sb-tok-bar{display:none;}"
-            "body.sb-range-mode .sb-tok:hover{text-decoration:underline dotted;}"
             ".sb-tok-wrap.sb-tok-anchor .sb-tok,.sb-tok-wrap.sb-tok-selected .sb-tok{"
             "background:rgba(59,130,246,0.16);}"
             ".sb-tok-wrap.sb-tok-anchor .sb-tok-bar::after,.sb-tok-wrap.sb-tok-selected .sb-tok-bar::after{"
             "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            ".sb-tok-wrap.sb-tok-edge .sb-tok,.sb-tok-wrap.sb-tok-edge .sb-tok-bar{cursor:ew-resize;}"
             ".sb-tok-wrap.sb-tok-preview .sb-tok{background:rgba(59,130,246,0.08);}"
             ".sb-tok-wrap.sb-tok-preview .sb-tok-bar::after{"
             "background:rgba(59,130,246,0.55);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.5));}"
-            '</style></head><body class="'
-            + (
-                " ".join(
-                    c
-                    for c in (
-                        "sb-mode-toggle"
-                        if globalconfig.get("sentencebreakdown_range_mode", "underbar")
-                        == "toggle"
-                        else "",
-                        "sb-range-mode" if self._range_mode else "",
-                    )
-                    if c
-                )
-            )
-            + '">'
+            "</style></head><body>"
             '<div class="sb-root">' + "".join(parts) + "</div>"
-            '<div id="sb-range-bar">'
-            '<span class="sb-range-label" id="sb-range-lbl"></span>'
-            '<span class="sb-range-text" id="sb-range-txt"></span>'
-            '<div class="sb-range-btns">'
-            '<button class="sb-btn" id="sb-range-spk" type="button" title="Speak combined">&#128266;</button>'
-            '<button class="sb-btn" id="sb-range-lkp" type="button" title="Look up combined">&#128214;</button>'
-            '<button class="sb-btn" type="button" onclick="sbRangeClear()" title="Clear selection">&#10005;</button>'
-            "</div></div>"
             "<script>"
             "function sbSpeak(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_speak)window.LUNAJSObject.luna_sb_speak(t);"
@@ -852,87 +789,116 @@ class SentenceBreakdownWindow(closeashidewindow):
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
-            "var _sbAnchor=null,_sbTokAnchor=null,_sbCombined='';"
+            "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCombined='';"
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
             "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
-            "el.classList.remove('sb-range-anchor','sb-range-preview','sb-range-selected');});"
+            "el.classList.remove('sb-range-selected','sb-range-edge');});"
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
-            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected');});}"
-            "function sbRangeClear(){_sbAnchor=null;_sbTokAnchor=null;_sbCombined='';_sbClearClasses();"
-            "var bar=document.getElementById('sb-range-bar');if(bar)bar.classList.remove('sb-show');}"
-            "function sbRangeLeave(sIdx){if(!_sbAnchor||_sbAnchor.sIdx!==sIdx)return;"
-            "_sbBlocks(sIdx).forEach(function(el){el.classList.remove('sb-range-preview');});}"
-            "function sbRangeHover(sIdx,bIdx){if(!_sbAnchor||_sbAnchor.sIdx!==sIdx)return;"
-            "var lo=Math.min(_sbAnchor.bIdx,bIdx),hi=Math.max(_sbAnchor.bIdx,bIdx);"
-            "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
-            "el.classList.toggle('sb-range-preview',i>=lo&&i<=hi&&i!==_sbAnchor.bIdx);});}"
-            "function sbBlockClick(ev,sIdx,bIdx){"
-            "if(ev.target&&ev.target.closest('.sb-tok,.sb-tok-bar,button,a'))return;"
-            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
-            "if(sel)return;"
-            "sbRangeClick(sIdx,bIdx);}"
-            "var _sbRangeMode=" + ("true" if self._range_mode else "false") + ";"
-            "function sbSetRangeMode(on){_sbRangeMode=!!on;"
-            "document.body.classList.toggle('sb-range-mode',_sbRangeMode);"
-            "if(!_sbRangeMode&&_sbTokAnchor)sbRangeClear();}"
-            "function sbSetRangeUiMode(mode){"
-            "document.body.classList.toggle('sb-mode-toggle',mode==='toggle');}"
-            "function sbTokClick(ev,sc,tIdx,el){"
-            "ev.stopPropagation();"
-            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
-            "if(sel)return;"
-            "if(_sbRangeMode){sbTokRangeClick(sc,tIdx);return;}"
-            "sbLookup(el.dataset.word,'',el.dataset.proto,'token');}"
-            "function sbTokRangeLeave(sc){if(!_sbTokAnchor||_sbTokAnchor.sc!==sc)return;"
-            "_sbTokItems(sc).forEach(function(el){el.classList.remove('sb-tok-preview');});}"
-            "function sbTokRangeHover(sc,tIdx){if(!_sbTokAnchor||_sbTokAnchor.sc!==sc)return;"
-            "var lo=Math.min(_sbTokAnchor.tIdx,tIdx),hi=Math.max(_sbTokAnchor.tIdx,tIdx);"
+            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
+            "function sbRangeClear(){_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
+            "function sbCopyText(t){if(!t)return;"
+            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
+            "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
+            "if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).catch(function(){});return;}"
+            "var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';"
+            "document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
+            "function sbCopyScope(sc,fullText){"
+            "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbCombined){sbCopyText(_sbCombined);return;}"
+            "if(_sbBlockSel&&_sbCombined&&sc.indexOf('b-')===0){"
+            "var p=sc.split('-'),si=parseInt(p[1],10),bi=parseInt(p[2],10);"
+            "if(si===_sbBlockSel.sIdx&&bi>=_sbBlockSel.lo&&bi<=_sbBlockSel.hi){sbCopyText(_sbCombined);return;}}"
+            "sbRangeClear();sbCopyText(fullText);}"
+            "function _sbPaintTokRange(sc,lo,hi){"
+            "_sbClearClasses();"
             "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
-            "el.classList.toggle('sb-tok-preview',i>=lo&&i<=hi&&i!==_sbTokAnchor.tIdx);});}"
-            "function sbTokRangeClick(sc,tIdx){"
-            "var bar=document.getElementById('sb-range-bar'),lbl=document.getElementById('sb-range-lbl'),"
-            "txt=document.getElementById('sb-range-txt'),spk=document.getElementById('sb-range-spk'),"
-            "lkp=document.getElementById('sb-range-lkp');"
-            "if(!_sbTokAnchor||_sbTokAnchor.sc!==sc){"
-            "_sbAnchor=null;_sbClearClasses();_sbTokAnchor={sc:sc,tIdx:tIdx};_sbCombined='';"
-            "var el=document.querySelector('.sb-tok-wrap[data-scope=\"'+sc+'\"][data-tidx=\"'+tIdx+'\"]');"
-            "if(el)el.classList.add('sb-tok-anchor');"
-            "lbl.textContent='Token';txt.textContent='Click another token bar to look up range';"
-            "txt.title='';spk.style.display='none';lkp.style.display='none';bar.classList.add('sb-show');return;}"
-            "if(_sbTokAnchor.tIdx===tIdx){sbRangeClear();return;}"
-            "var lo=Math.min(_sbTokAnchor.tIdx,tIdx),hi=Math.max(_sbTokAnchor.tIdx,tIdx);"
-            "_sbClearClasses();var parts=[];"
+            "if(i>=lo&&i<=hi&&el.classList.contains('sb-tok-wrap')){"
+            "el.classList.add('sb-tok-selected');"
+            "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-tok-edge');}});}"
+            "function _sbCommitTokSelection(sc,lo,hi){"
+            "_sbBlockDrag=null;_sbBlockSel=null;_sbTokSel={sc:sc,lo:lo,hi:hi};"
+            "_sbPaintTokRange(sc,lo,hi);"
+            "var parts=[],singleProto='';"
             "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
-            "if(i>=lo&&i<=hi){if(el.classList.contains('sb-tok-wrap'))el.classList.add('sb-tok-selected');"
-            "parts.push(el.dataset.word||'');}});"
-            "_sbTokAnchor=null;_sbCombined=parts.join('');"
-            "lbl.textContent='Tokens';txt.textContent=_sbCombined;txt.title=_sbCombined;"
-            "spk.style.display='';lkp.style.display='';"
-            "spk.onclick=function(){sbSpeak(_sbCombined);};"
-            "lkp.onclick=function(){sbLookup(_sbCombined,'','','token');};"
-            "bar.classList.add('sb-show');sbLookup(_sbCombined,'','','token');}"
-            "function sbRangeClick(sIdx,bIdx){"
-            "var bar=document.getElementById('sb-range-bar'),lbl=document.getElementById('sb-range-lbl'),"
-            "txt=document.getElementById('sb-range-txt'),spk=document.getElementById('sb-range-spk'),"
-            "lkp=document.getElementById('sb-range-lkp');"
-            "if(!_sbAnchor||_sbAnchor.sIdx!==sIdx){"
-            "_sbTokAnchor=null;_sbClearClasses();_sbAnchor={sIdx:sIdx,bIdx:bIdx};_sbCombined='';"
-            "var el=document.querySelector('.sb-block[data-sidx=\"'+sIdx+'\"][data-bidx=\"'+bIdx+'\"]');"
-            "if(el)el.classList.add('sb-range-anchor');"
-            "lbl.textContent='#'+(bIdx+1);txt.textContent='Click another block to combine & look up';"
-            "txt.title='';spk.style.display='none';lkp.style.display='none';bar.classList.add('sb-show');return;}"
-            "if(_sbAnchor.bIdx===bIdx){sbRangeClear();return;}"
-            "var lo=Math.min(_sbAnchor.bIdx,bIdx),hi=Math.max(_sbAnchor.bIdx,bIdx);"
-            "_sbClearClasses();var parts=[];"
+            "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
+            "if(lo===hi)singleProto=el.dataset.proto||'';}});"
+            "_sbCombined=parts.join('');"
+            "sbLookup(_sbCombined,'',lo===hi?singleProto:'','token');}"
+            "function sbTokRangeLeave(sc){}"
+            "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
+            "if(tIdx!==_sbTokDrag.end){_sbTokDrag.moved=true;_sbTokDrag.end=tIdx;"
+            "var lo=Math.min(_sbTokDrag.anchor,tIdx),hi=Math.max(_sbTokDrag.anchor,tIdx);"
+            "_sbPaintTokRange(sc,lo,hi);}}"
+            "function sbTokRangeDown(ev,sc,tIdx){"
+            "if(ev.button!==0)return;"
+            "ev.preventDefault();ev.stopPropagation();"
+            "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
+            "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
+            "_sbTokDrag={sc:sc,anchor:opp,end:tIdx,moved:false,isResize:true};return;}"
+            "_sbBlockDrag=null;_sbBlockSel=null;_sbTokSel=null;"
+            "_sbTokDrag={sc:sc,anchor:tIdx,end:tIdx,moved:false,isResize:false};"
+            "_sbPaintTokRange(sc,tIdx,tIdx);}"
+            "function sbTokDblClick(ev,sc,tIdx){"
+            "ev.preventDefault();ev.stopPropagation();_sbTokDrag=null;"
+            "_sbCommitTokSelection(sc,tIdx,tIdx);}"
+            "function _sbPaintBlockRange(sIdx,lo,hi){"
+            "_sbClearClasses();"
             "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
-            "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');parts.push(el.dataset.text||'');}});"
-            "_sbAnchor=null;_sbCombined=parts.join('');"
-            "lbl.textContent='#'+(lo+1)+'\\u2013'+(hi+1);txt.textContent=_sbCombined;txt.title=_sbCombined;"
-            "spk.style.display='';lkp.style.display='';"
-            "spk.onclick=function(){sbSpeak(_sbCombined);};"
-            "lkp.onclick=function(){sbLookup(_sbCombined,'','','phrase');};"
-            "bar.classList.add('sb-show');sbLookup(_sbCombined,'','','phrase');}"
-            "document.addEventListener('keydown',function(e){if(e.key==='Escape')sbRangeClear();});"
+            "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');"
+            "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-range-edge');}});}"
+            "function _sbCommitBlockSelection(sIdx,lo,hi){"
+            "_sbTokDrag=null;_sbTokSel=null;_sbBlockSel={sIdx:sIdx,lo:lo,hi:hi};"
+            "_sbPaintBlockRange(sIdx,lo,hi);"
+            "var parts=[];"
+            "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
+            "if(i>=lo&&i<=hi)parts.push(el.dataset.text||'');});"
+            "_sbCombined=parts.join('');"
+            "sbLookup(_sbCombined,'','','phrase');}"
+            "function sbBlockRangeEnter(sIdx,bIdx){if(!_sbBlockDrag||_sbBlockDrag.sIdx!==sIdx)return;"
+            "if(bIdx!==_sbBlockDrag.end){_sbBlockDrag.moved=true;_sbBlockDrag.end=bIdx;"
+            "var lo=Math.min(_sbBlockDrag.anchor,bIdx),hi=Math.max(_sbBlockDrag.anchor,bIdx);"
+            "_sbPaintBlockRange(sIdx,lo,hi);}}"
+            "function sbBlockRangeDown(ev,sIdx,bIdx){"
+            "if(ev.button!==0)return;"
+            "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
+            "ev.preventDefault();ev.stopPropagation();"
+            "document.body.classList.add('sb-dragging');"
+            "if(_sbBlockSel&&_sbBlockSel.sIdx===sIdx&&_sbBlockSel.lo<_sbBlockSel.hi&&(bIdx===_sbBlockSel.lo||bIdx===_sbBlockSel.hi)){"
+            "var opp=(bIdx===_sbBlockSel.lo)?_sbBlockSel.hi:_sbBlockSel.lo;"
+            "_sbBlockDrag={sIdx:sIdx,anchor:opp,end:bIdx,moved:false,isResize:true};return;}"
+            "_sbTokDrag=null;_sbTokSel=null;_sbBlockSel=null;"
+            "_sbBlockDrag={sIdx:sIdx,anchor:bIdx,end:bIdx,moved:false,isResize:false};"
+            "_sbPaintBlockRange(sIdx,bIdx,bIdx);}"
+            "function sbBlockDblClick(ev,sIdx,bIdx){"
+            "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
+            "ev.preventDefault();ev.stopPropagation();_sbBlockDrag=null;"
+            "document.body.classList.remove('sb-dragging');"
+            "_sbCommitBlockSelection(sIdx,bIdx,bIdx);}"
+            "function _sbFinishDrag(){"
+            "document.body.classList.remove('sb-dragging');"
+            "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
+            "if(d.isResize&&!d.moved)return;"
+            "var lo=Math.min(d.anchor,d.end),hi=Math.max(d.anchor,d.end);"
+            "_sbCommitTokSelection(d.sc,lo,hi);return;}"
+            "if(_sbBlockDrag){var b=_sbBlockDrag;_sbBlockDrag=null;"
+            "if(b.isResize&&!b.moved){_sbCommitBlockSelection(b.sIdx,b.end,b.end);return;}"
+            "var blo=Math.min(b.anchor,b.end),bhi=Math.max(b.anchor,b.end);"
+            "_sbCommitBlockSelection(b.sIdx,blo,bhi);}}"
+            "document.addEventListener('mousemove',function(ev){"
+            "if(!_sbBlockDrag&&!_sbTokDrag)return;"
+            "if((ev.buttons&1)===0){_sbFinishDrag();return;}"
+            "if(_sbBlockDrag&&ev.target&&ev.target.closest){"
+            "var blk=ev.target.closest('.sb-block');"
+            "if(blk){var si=parseInt(blk.dataset.sidx,10),bi=parseInt(blk.dataset.bidx,10);"
+            "if(si===_sbBlockDrag.sIdx)sbBlockRangeEnter(si,bi);}}});"
+            "document.addEventListener('dragstart',function(ev){"
+            "if(_sbBlockDrag||_sbTokDrag)ev.preventDefault();});"
+            "window.addEventListener('mouseup',_sbFinishDrag);"
+            "window.addEventListener('blur',_sbFinishDrag);"
+            "document.addEventListener('keydown',function(e){"
+            "if(e.key==='Escape'){sbRangeClear();}"
+            "else if((e.ctrlKey||e.metaKey)&&(e.key==='c'||e.key==='C')){"
+            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
+            "if(!sel&&_sbCombined){e.preventDefault();sbCopyText(_sbCombined);}}});"
             "</script></body></html>"
         )
