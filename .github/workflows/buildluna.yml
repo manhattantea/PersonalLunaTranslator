@@ -67,19 +67,16 @@ jobs:
           key: ${{ runner.os }}-pip-${{ matrix.pythonversion }}-${{ matrix.arch }}-${{ matrix.target }}
       - uses: actions/cache@v4
         with:
-          # cache both CMake build trees and compiled output dirs so MSBuild incremental state matches outputs
-          # include src/NativeImpl/build and src/NativeImpl/LunaHook/build
-          # include src/NativeImpl/builds/_x86_${{ matrix.target }} and src/NativeImpl/builds/_x64_${{ matrix.target }}
-          # include src/NativeImpl/LunaHook/builds/Release_${{ matrix.target }}
-          # bump cache key prefix to cmake-v2 so stale v1 caches missing builds/ are never restored
-          # set key to ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('src/NativeImpl/**') }}
-          # set restore-keys to ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-
+          # Cache compiled outputs alongside CMake build trees so MSBuild incremental state matches outputs.
           path: |
             src/NativeImpl/build
             src/NativeImpl/LunaHook/build
-          key: ${{ runner.os }}-cmake-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('src/NativeImpl/**') }}
+            src/NativeImpl/builds/_x86_${{ matrix.target }}
+            src/NativeImpl/builds/_x64_${{ matrix.target }}
+            src/NativeImpl/LunaHook/builds/Release_${{ matrix.target }}
+          key: ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('src/NativeImpl/**') }}
           restore-keys: |
-            ${{ runner.os }}-cmake-${{ matrix.arch }}-${{ matrix.target }}-
+            ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-
       - run: C:\hostedtoolcache\windows\Python\3.13.13\x64\python src/scripts/build_lunatranslator.py cpp ${{ matrix.arch }} ${{ matrix.target }}
       - run: C:\hostedtoolcache\windows\Python\3.13.13\x64\python src/scripts/build_lunatranslator.py hook ${{ matrix.arch }} ${{ matrix.target }}
       - if: 1==1  || matrix.target != 'winxp'
