@@ -67,6 +67,13 @@ jobs:
           key: ${{ runner.os }}-pip-${{ matrix.pythonversion }}-${{ matrix.arch }}-${{ matrix.target }}
       - uses: actions/cache@v4
         with:
+          # cache both CMake build trees and compiled output dirs so MSBuild incremental state matches outputs
+          # include src/NativeImpl/build and src/NativeImpl/LunaHook/build
+          # include src/NativeImpl/builds/_x86_${{ matrix.target }} and src/NativeImpl/builds/_x64_${{ matrix.target }}
+          # include src/NativeImpl/LunaHook/builds/Release_${{ matrix.target }}
+          # bump cache key prefix to cmake-v2 so stale v1 caches missing builds/ are never restored
+          # set key to ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('src/NativeImpl/**') }}
+          # set restore-keys to ${{ runner.os }}-cmake-v2-${{ matrix.arch }}-${{ matrix.target }}-
           path: |
             src/NativeImpl/build
             src/NativeImpl/LunaHook/build

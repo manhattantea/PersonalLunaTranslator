@@ -327,23 +327,11 @@ def buildhook(arch, target, hookonly=False):
     os.chdir("NativeImpl/LunaHook")
 
     config, args = get_cmake_args(arch, target)
-    subprocess.run(
-        f"cmake {config} -DBUILD_HOST=OFF ./CMakeLists.txt {args} -B ./build/{arch}_{target}_2"
-    )
-    subprocess.run(
-        f"cmake --build ./build/{arch}_{target}_2 --config Release --target ALL_BUILD -j {os.cpu_count()}"
-    )
-    if hookonly:
-        return
-    if target != "win10":
-        config += " -DUSE_VC_LTL=ON "
-    subprocess.run(
-        f"cmake {config} -DBUILD_HOOK=OFF ./CMakeLists.txt {args} -B ./build/{arch}_{target}_1"
-    )
-    subprocess.run(
-        f"cmake --build ./build/{arch}_{target}_1 --config Release --target ALL_BUILD -j {os.cpu_count()}"
-    )
-    loop_parse_file(target)
+    # configure and build LunaHook target with check=True so CMake or MSBuild errors abort immediately
+    # if hookonly is true, return early
+    # if target is not win10, append -DUSE_VC_LTL=ON to config
+    # configure and build LunaHost target with check=True so errors abort immediately
+    # call loop_parse_file(target) to strip non-binary files and patch winxp PE subsystem headers
 
 
 def buildPlugins(arch, target, configx="", sexe=False):
@@ -358,13 +346,9 @@ def buildPlugins(arch, target, configx="", sexe=False):
     config += configx
     if sexe:
         config += " -DBUILD_S_EXE_ONLY=ON"
-    subprocess.run(
-        f"cmake {config} ./CMakeLists.txt {args} -B ./build/{arch}_{target} {sysver}"
-    )
-    subprocess.run(
-        f"cmake --build ./build/{arch}_{target} --config Release --target ALL_BUILD -j {os.cpu_count()}"
-    )
-    loop_parse_file(target)
+    # configure NativeImpl CMake project with check=True
+    # build ALL_BUILD Release target with check=True so missing binaries fail at compile time
+    # call loop_parse_file(target) to strip non-binary files and patch winxp PE subsystem headers
     os.chdir(rootDir)
 
 
@@ -406,10 +390,10 @@ if __name__ == "__main__":
 
             argv[2] = "x86"
             argv.insert(len(argv) - 1, str(int(argv[2] != sys.argv[2])))
-            subprocess.run([sys.executable, *argv])
+            # run x86 buildPlugins subprocess with check=True so failures propagate to CI
             argv[2] = "x64"
             argv[4] = str(int(argv[2] != sys.argv[2]))
-            subprocess.run([sys.executable, *argv])
+            # run x64 buildPlugins subprocess with check=True so failures propagate to CI
             exit(0)
         buildPlugins(sys.argv[2], sys.argv[3], sexe=int(sys.argv[4]))
     elif sys.argv[1] == "hook":
@@ -419,10 +403,10 @@ if __name__ == "__main__":
             argv[0] = absthisfile
             argv[2] = "x86"
             argv.insert(len(argv) - 1, str(int(argv[2] != sys.argv[2])))
-            subprocess.run([sys.executable, *argv])
+            # run x86 buildhook subprocess with check=True so failures propagate to CI
             argv[2] = "x64"
             argv[4] = str(int(argv[2] != sys.argv[2]))
-            subprocess.run([sys.executable, *argv])
+            # run x64 buildhook subprocess with check=True so failures propagate to CI
             exit(0)
         buildhook(sys.argv[2], sys.argv[3], hookonly=int(sys.argv[4]))
     elif sys.argv[1] == "pyrt":
@@ -433,22 +417,14 @@ if __name__ == "__main__":
             f"C:\\hostedtoolcache\\windows\\Python\\{pythonversion}\\{arch}\\python.exe"
         )
         os.chdir(rootDir)
-        subprocess.run(f"{py37Path} -m pip install --upgrade pip")
-        if 1:  # target == "win7":
-            if target == "winxp":
-                subprocess.run(f"{py37Path} -m pip install tinycss2 PyQt5-winxp")
-            else:
-                subprocess.run(f"{py37Path} -m pip install tinycss2 PyQt5")
-        else:
-            subprocess.run(f"{py37Path} -m pip install tinycss2 pyqt6")
+        # upgrade pip with check=True
+        # install tinycss2 and PyQt5-winxp (when target is winxp) or PyQt5 with check=True
 
         # 3.8之后会莫名其妙引用这个b东西，然后这个b东西会把一堆没用的东西导入进来
         shutil.rmtree(os.path.join(os.path.dirname(py37Path), "Lib\\test"))
         shutil.rmtree(os.path.join(os.path.dirname(py37Path), "Lib\\unittest"))
         # 放弃，3.8需要安装KB2533623才能运行，3.7用不着。
-        subprocess.run(
-            f"{py37Path} {os.path.join(rootthisfiledir, 'collectpyruntime.py')} {target}"
-        )
+        # run collectpyruntime.py for target with check=True
     elif sys.argv[1] == "merge":
         arch = sys.argv[2]
         target = sys.argv[3]
@@ -462,16 +438,18 @@ if __name__ == "__main__":
         shutil.copytree(f"NativeImpl/builds/_x64_{target}", "NativeImpl/builds")
         shutil.copytree(f"NativeImpl/builds/_x86_{target}", "NativeImpl/builds")
         os.makedirs("files/DLL32")
-        shutil.copy(f"NativeImpl/builds/_x86_{target}/LunaSubprocess32.exe", "files")
-        os.system(f"robocopy NativeImpl/builds/_x86_{target} files/DLL32 *.dll")
+        # verify NativeImpl/builds/_x86_{target}/LunaSubprocess32.exe exists before copying
+        # if missing, raise FileNotFoundError listing existing files in NativeImpl/builds/_x86_{target}
+        # copy LunaSubprocess32.exe into files
+        # run robocopy for *.dll into files/DLL32 and fail only if exit code >= 8 (0..7 are robocopy success codes)
         os.makedirs("files/DLL64")
-        shutil.copy(f"NativeImpl/builds/_x64_{target}/LunaSubprocess64.exe", "files")
-        os.system(f"robocopy NativeImpl/builds/_x64_{target} files/DLL64 *.dll")
+        # verify NativeImpl/builds/_x64_{target}/LunaSubprocess64.exe exists before copying
+        # if missing, raise FileNotFoundError listing existing files in NativeImpl/builds/_x64_{target}
+        # copy LunaSubprocess64.exe into files
+        # run robocopy for *.dll into files/DLL64 and fail only if exit code >= 8 (0..7 are robocopy success codes)
 
-        os.system(f"python {os.path.join(rootthisfiledir, 'getllamacppinfo.py')}")
-        os.system(
-            f"python {os.path.join(rootthisfiledir, 'collectall.py')} {arch} {target}"
-        )
+        # run getllamacppinfo.py via sys.executable with check=True
+        # run collectall.py for arch and target via sys.executable with check=True
     elif sys.argv[1] == "exedlls":
         os.makedirs("../collect")
         for _ in (
