@@ -50,6 +50,46 @@ curlFile32 = "https://web.archive.org/web/20260102155019if_/https://curl.se/wind
 curlFile64 = "https://web.archive.org/web/20260106011529if_/https://curl.se/windows/dl-8.8.0_3/curl-8.8.0_3-win64-mingw.zip"
 
 
+def download_file(url, dest_dir=".", filename=None):
+    target_name = filename or url.rstrip("/").split("/")[-1]
+    originmakedirs(dest_dir, exist_ok=True)
+    dest_path = os.path.join(dest_dir, target_name)
+
+    if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+        print(f"Using cached download: {dest_path}")
+        return dest_path
+
+    cmd = [
+        "curl",
+        "--fail",
+        "--location",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "2",
+        "-C",
+        "-",
+        "-o",
+        dest_path,
+        url,
+    ]
+    try:
+        subprocess.run(cmd, check=True)
+    except Exception:
+        if os.path.exists(dest_path):
+            os.remove(dest_path)
+        raise
+    return dest_path
+
+
+def extract_archive(archive_path, out_dir=None):
+    cmd = ["7z", "x", "-y"]
+    if out_dir:
+        cmd.append(f"-o{out_dir}")
+    cmd.append(archive_path)
+    subprocess.run(cmd, check=True)
+
+
 def downloadcopylibcurl(which, to):
     urls1 = {"32": curlFile32, "64": curlFile64, "xp": curlFile32xp}
     urls2 = {
@@ -58,21 +98,21 @@ def downloadcopylibcurl(which, to):
         "xp": "https://github.com/HIllya51/LunaTranslator/releases/latest/download/LunaTranslator_x86_winxp.zip",
     }
     for urls in (urls1, urls2):
-        os.chdir(f"{rootDir}/scripts/temp")
-        url = urls[which]
-        subprocess.run(f"curl -C - -LO {url}")
-        subprocess.run(f"7z x -y {url.split('/')[-1]}")
         os.chdir(rootDir)
+        url = urls[which]
+        try:
+            archive_path = download_file(url, os.path.join(rootDir, "scripts/temp"))
+            extract_archive(archive_path, os.path.join(rootDir, "scripts/temp"))
+        except Exception as exc:
+            print(f"Failed to fetch libcurl from {url}: {exc}")
+            continue
         outputDirName32 = url.split("/")[-1].replace(".zip", "")
         for _dir, _, _fs in os.walk(f"scripts/temp/{outputDirName32}"):
             for _f in _fs:
-                if _f == "libcurl.dll":
-                    shutil.move(os.path.join(_dir, _f), to)
+                if _f in ("libcurl.dll", "libcurl-x64.dll"):
+                    shutil.copy2(os.path.join(_dir, _f), to)
                     return
-                if _f == "libcurl-x64.dll":
-                    shutil.move(os.path.join(_dir, _f), to)
-                    return
-    raise Exception()
+    raise RuntimeError(f"Failed to download libcurl for {which}")
 
 
 availableLocales = ["cht", "en", "ja", "ko", "ru", "zh"]
@@ -118,23 +158,26 @@ def move_directory_contents(source_dir, destination_dir):
 
 
 def downloadmapie():
-    os.chdir(f"{rootDir}/scripts/temp")
-    subprocess.run(
-        f"curl -C - -LO https://github.com/HIllya51/Magpie/releases/download/common/magpie.zip"
-    )
-    subprocess.run(f"7z x -y magpie.zip")
     os.chdir(rootDir)
-    os.rename("scripts/temp/Magpie", "files/Magpie")
+    archive_path = download_file(
+        "https://github.com/HIllya51/Magpie/releases/download/common/magpie.zip",
+        os.path.join(rootDir, "scripts/temp"),
+    )
+    staging_dir = os.path.join(rootDir, "scripts/temp/magpie_extract")
+    extract_archive(archive_path, staging_dir)
+    shutil.copytree(
+        os.path.join(staging_dir, "Magpie"),
+        os.path.join(rootDir, "files/Magpie"),
+        dirs_exist_ok=True,
+    )
 
 
 def downloadlr():
-
-    os.chdir(f"{rootDir}/scripts/temp")
-    subprocess.run(f"curl -C - -LO {LocaleRe}")
+    os.chdir(rootDir)
+    archive_path = download_file(LocaleRe, os.path.join(rootDir, "scripts/temp"))
+    extract_archive(archive_path, os.path.join(rootDir, "scripts/temp"))
     base = LocaleRe.split("/")[-1]
     fn = os.path.splitext(base)[0]
-    subprocess.run(f"7z x -y {base}")
-    os.chdir(rootDir)
     os.makedirs("files/Locale/Locale_Remulator")
 
     for f in [
@@ -144,21 +187,31 @@ def downloadlr():
         "LRProc.exe",
         "LRSubMenus.dll",
     ]:
-        fuckmove(os.path.join("scripts/temp", fn, f), "files/Locale/Locale_Remulator")
+        shutil.copy2(
+            os.path.join("scripts/temp", fn, f), "files/Locale/Locale_Remulator"
+        )
 
 
 def downloadLocaleEmulator():
-    os.chdir(f"{rootDir}/scripts/temp")
-    subprocess.run(f"curl -C - -LO {localeEmulatorFile}")
-    subprocess.run(f"7z x -y {localeEmulatorFile.split('/')[-1]} -oLocaleEmulator")
+    os.chdir(rootDir)
+    archive_path = download_file(
+        localeEmulatorFile, os.path.join(rootDir, "scripts/temp")
+    )
+    le_dir = os.path.join(rootDir, "scripts/temp/LocaleEmulator")
+    extract_archive(archive_path, le_dir)
 
-    p = subprocess.Popen("LocaleEmulator/LEInstaller.exe")
-    while 1:
-        if os.path.exists("LocaleEmulator/LECommonLibrary.dll"):
-            break
-        time.sleep(0.1)
-    p.kill()
+    p = subprocess.Popen(os.path.join(le_dir, "LEInstaller.exe"))
+    deadline = time.monotonic() + 15.0
+    common_dll = os.path.join(le_dir, "LECommonLibrary.dll")
+    try:
+        while not os.path.exists(common_dll):
+            if time.monotonic() > deadline:
+                raise TimeoutError("Timed out waiting for LEInstaller.exe")
+            time.sleep(0.1)
+    finally:
+        p.kill()
 
+    os.makedirs("files/Locale/Locale.Emulator")
     for f in [
         "LoaderDll.dll",
         "LocaleEmulator.dll",
@@ -166,26 +219,30 @@ def downloadLocaleEmulator():
         # "LEConfig.xml",
         "LECommonLibrary.dll",
     ]:
-        os.chdir(rootDir)
-        os.makedirs("files/Locale/Locale.Emulator")
-        fuckmove(
-            os.path.join("scripts/temp/LocaleEmulator", f),
-            "files/Locale/Locale.Emulator",
-        )
+        shutil.copy2(os.path.join(le_dir, f), "files/Locale/Locale.Emulator")
 
 
 def downloadNtlea():
-    os.chdir(f"{rootDir}/scripts/temp")
+    os.chdir(rootDir)
     ntleaFile = (
         "https://github.com/zxyacb/ntlea/releases/download/0.46/ntleas046_x64.7z"
     )
-    subprocess.run(f"curl -C - -LO {ntleaFile}")
-    subprocess.run(f"7z x -y {ntleaFile.split('/')[-1]} -ontlea")
+    archive_path = download_file(ntleaFile, os.path.join(rootDir, "scripts/temp"))
+    ntlea_dir = os.path.join(rootDir, "scripts/temp/ntlea")
+    extract_archive(archive_path, ntlea_dir)
 
-    os.chdir(rootDir)
     os.makedirs("files/Locale/ntleas046_x64")
-    shutil.copytree("scripts/temp/ntlea/x86", "files/Locale/ntleas046_x64/x86")
-    shutil.copytree("scripts/temp/ntlea/x64", "files/Locale/ntleas046_x64/x64")
+    for arch_dir in ("x86", "x64"):
+        src_dir = os.path.join(ntlea_dir, arch_dir)
+        if not os.path.isdir(src_dir):
+            raise FileNotFoundError(
+                f"Expected extracted ntlea directory missing: {src_dir}"
+            )
+        shutil.copytree(
+            src_dir,
+            f"files/Locale/ntleas046_x64/{arch_dir}",
+            dirs_exist_ok=True,
+        )
 
 
 def downloadCurl(target):
@@ -197,21 +254,14 @@ def downloadCurl(target):
 
 
 def downloadOCRModel():
-    os.chdir(rootDir + "\\files")
-    if not os.path.exists("ocrmodel"):
-        os.mkdir("ocrmodel/")
+    os.chdir(rootDir)
     link = "https://lunatranslator.org/r2/luna/ocr_models_v6/jazhchten.zip"
-    os.chdir("ocrmodel")
-    __ = hashlib.md5(link.encode()).hexdigest()
-    os.makedirs(__)
-    os.chdir(__)
-    subprocess.run(f"curl -C - -LO {link}")
-    subprocess.run(f"7z x -y jazhchten.zip")
-    with open("jazhchten.zip", "rb") as ff:
+    archive_path = download_file(link, os.path.join(rootDir, "scripts/temp"))
+    with open(archive_path, "rb") as ff:
         md5 = hashlib.md5(ff.read()).hexdigest()
-    os.remove(f"jazhchten.zip")
-    os.chdir("..")
-    os.rename(__, md5)
+    target_dir = os.path.join(rootDir, "files/ocrmodel", md5)
+    originmakedirs(target_dir, exist_ok=True)
+    extract_archive(archive_path, target_dir)
     os.chdir(rootDir)
 
 
@@ -397,7 +447,7 @@ if __name__ == "__main__":
         shutil.rmtree(os.path.join(os.path.dirname(py37Path), "Lib\\unittest"))
         # 放弃，3.8需要安装KB2533623才能运行，3.7用不着。
         subprocess.run(
-            f"{py37Path} {os.path.join(rootthisfiledir,'collectpyruntime.py')} {target}"
+            f"{py37Path} {os.path.join(rootthisfiledir, 'collectpyruntime.py')} {target}"
         )
     elif sys.argv[1] == "merge":
         arch = sys.argv[2]
@@ -418,9 +468,9 @@ if __name__ == "__main__":
         shutil.copy(f"NativeImpl/builds/_x64_{target}/LunaSubprocess64.exe", "files")
         os.system(f"robocopy NativeImpl/builds/_x64_{target} files/DLL64 *.dll")
 
-        os.system(f"python {os.path.join(rootthisfiledir,'getllamacppinfo.py')}")
+        os.system(f"python {os.path.join(rootthisfiledir, 'getllamacppinfo.py')}")
         os.system(
-            f"python {os.path.join(rootthisfiledir,'collectall.py')} {arch} {target}"
+            f"python {os.path.join(rootthisfiledir, 'collectall.py')} {arch} {target}"
         )
     elif sys.argv[1] == "exedlls":
         os.makedirs("../collect")

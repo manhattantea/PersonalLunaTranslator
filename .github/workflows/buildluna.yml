@@ -57,6 +57,22 @@ jobs:
         with:
           python-version: 3.13.13
           architecture: x64
+      - uses: actions/cache@v4
+        with:
+          path: src/scripts/temp
+          key: ${{ runner.os }}-downloads-${{ hashFiles('src/scripts/build_lunatranslator.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/pip/Cache
+          key: ${{ runner.os }}-pip-${{ matrix.pythonversion }}-${{ matrix.arch }}-${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            src/NativeImpl/build
+            src/NativeImpl/LunaHook/build
+          key: ${{ runner.os }}-cmake-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('src/NativeImpl/**') }}
+          restore-keys: |
+            ${{ runner.os }}-cmake-${{ matrix.arch }}-${{ matrix.target }}-
       - run: C:\hostedtoolcache\windows\Python\3.13.13\x64\python src/scripts/build_lunatranslator.py cpp ${{ matrix.arch }} ${{ matrix.target }}
       - run: C:\hostedtoolcache\windows\Python\3.13.13\x64\python src/scripts/build_lunatranslator.py hook ${{ matrix.arch }} ${{ matrix.target }}
       - if: 1==1  || matrix.target != 'winxp'

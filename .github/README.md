@@ -1,4 +1,8 @@
 
+A personal lunatranslator featuring sentence breakdowns via ichimoe.
+
+
+
 ### 简体中文  | [English](README_en.md) | [繁體中文](https://docs.lunatranslator.org/cht/) | [한국어](https://docs.lunatranslator.org/ko/) | [日本語](https://docs.lunatranslator.org/ja/) | [Tiếng Việt](https://docs.lunatranslator.org/vi/) | [Русский язык](https://docs.lunatranslator.org/ru/)
 
 ---
