@@ -92,6 +92,22 @@ _FONT_PREFS = (
         2.00,
         0.05,
     ),
+    (
+        "sentencebreakdown_tokbar_height",
+        "Token range bar height (px)",
+        "--sb-tokbar-h",
+        True,
+        9,
+        4,
+        24,
+        1,
+    ),
+)
+
+_RANGE_MODES = (
+    ("underbar", "Under-token bar"),
+    ("toggle", "Topbar Range toggle"),
+    ("both", "Both (bar + toggle)"),
 )
 
 
@@ -119,6 +135,23 @@ class SentenceBreakdownFontDialog(LDialog):
             widgets[cfg_key] = spin
             form.addRow(label, spin)
 
+        mode_combo = QComboBox(self)
+        cur_mode = globalconfig.get("sentencebreakdown_range_mode", "underbar")
+        cur_idx = 0
+        for idx, (mode_val, mode_label) in enumerate(_RANGE_MODES):
+            mode_combo.addItem(mode_label, mode_val)
+            if mode_val == cur_mode:
+                cur_idx = idx
+        mode_combo.setCurrentIndex(cur_idx)
+
+        def _on_mode_change(idx: int):
+            if 0 <= idx < len(_RANGE_MODES):
+                globalconfig["sentencebreakdown_range_mode"] = _RANGE_MODES[idx][0]
+                parent._apply_range_mode_setting()
+
+        mode_combo.currentIndexChanged.connect(_on_mode_change)
+        form.addRow("Token range mode", mode_combo)
+
         reset_btn = QPushButton("Reset Defaults", self)
 
         def _reset():
@@ -137,7 +170,12 @@ class SentenceBreakdownFontDialog(LDialog):
                 w.blockSignals(True)
                 w.setValue(int(default) if is_px else float(default))
                 w.blockSignals(False)
+            globalconfig["sentencebreakdown_range_mode"] = "underbar"
+            mode_combo.blockSignals(True)
+            mode_combo.setCurrentIndex(0)
+            mode_combo.blockSignals(False)
             parent._apply_font_prefs()
+            parent._apply_range_mode_setting()
 
         reset_btn.clicked.connect(_reset)
         btn_row = QHBoxLayout()
@@ -182,6 +220,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._cancel_event = threading.Event()
         self._render_busy = False
         self._pending_html: Optional[str] = None
+        self._range_mode = False
+        self.btn_range: Optional[QPushButton] = None
         self.status_label: Optional[QLabel] = None
         self.webview: Optional[auto_select_webview] = None
         # dedicated second Look Up Word window for single tokenized words/kanji (independent position & dictionary filter from main searchwordW)
@@ -220,6 +260,21 @@ class SentenceBreakdownWindow(closeashidewindow):
         auto_sw.setToolTip("Auto-update on new hooked text")
         bar_layout.addWidget(auto_lbl)
         bar_layout.addWidget(auto_sw)
+
+        self.btn_range = QPushButton("Range", topbar)
+        self.btn_range.setCheckable(True)
+        self.btn_range.setMinimumSize(54, 26)
+        self.btn_range.setStyleSheet(
+            "QPushButton{padding: 2px 8px; font-weight: 600;}"
+            "QPushButton:checked{background: #3b82f6; color: white; border-radius: 4px;}"
+        )
+        self.btn_range.setToolTip("2-click token range lookup")
+        self.btn_range.toggled.connect(self._on_range_toggled)
+        self.btn_range.setVisible(
+            globalconfig.get("sentencebreakdown_range_mode", "underbar")
+            in ("toggle", "both")
+        )
+        bar_layout.addWidget(self.btn_range)
 
         btn_smaller = QPushButton("A-", topbar)
         btn_smaller.setMinimumSize(38, 26)
@@ -388,6 +443,33 @@ class SentenceBreakdownWindow(closeashidewindow):
             )
         )
 
+    def _on_range_toggled(self, checked: bool):
+        self._range_mode = bool(checked)
+        if self.webview is not None:
+            self.webview.eval(
+                "if(window.sbSetRangeMode)sbSetRangeMode({});".format(
+                    "true" if self._range_mode else "false"
+                )
+            )
+
+    def _apply_range_mode_setting(self):
+        mode = globalconfig.get("sentencebreakdown_range_mode", "underbar")
+        show_toggle = mode in ("toggle", "both")
+        if self.btn_range is not None:
+            self.btn_range.setVisible(show_toggle)
+            if not show_toggle and self.btn_range.isChecked():
+                self.btn_range.setChecked(False)
+        if not show_toggle:
+            self._range_mode = False
+        if self.webview is not None:
+            self.webview.eval(
+                "if(window.sbSetRangeUiMode)sbSetRangeUiMode({});".format(
+                    json.dumps(mode)
+                )
+            )
+            if not show_toggle:
+                self.webview.eval("if(window.sbSetRangeMode)sbSetRangeMode(false);")
+
     def _start_analysis(self, text: str):
         self._ensure_loaded()
         self._cancel_event.set()
@@ -477,19 +559,29 @@ class SentenceBreakdownWindow(closeashidewindow):
     def _clean_cishu_html(self, raw_html: str) -> str:
         return _STRIP_FONT_CTL_RE.sub("", raw_html or "")
 
-    def _render_tokens_html(self, tokens, sentence: str, fallback_html: str) -> str:
+    def _render_tokens_html(
+        self, tokens, sentence: str, fallback_html: str, scope_id: str = ""
+    ) -> str:
         if not tokens:
             return fallback_html
 
+        scope_attr = html.escape(scope_id, quote=True)
         out: List[str] = []
-        for tok in tokens:
+        for t_idx, tok in enumerate(tokens):
             disp = make_ruby_html([tok]) or html.escape(tok.word)
+            word_attr = html.escape(tok.word, quote=True)
             if tok.isdeli or tok.isshit or not (tok.word or "").strip():
-                out.append(disp)
+                if scope_attr:
+                    out.append(
+                        '<span class="sb-tok-delim" data-scope="{sc}" data-tidx="{ti}" data-word="{w}">{disp}</span>'.format(
+                            sc=scope_attr, ti=t_idx, w=word_attr, disp=disp
+                        )
+                    )
+                else:
+                    out.append(disp)
                 continue
 
             proto = getattr(tok, "prototype", "") or ""
-            word_attr = html.escape(tok.word, quote=True)
             proto_attr = html.escape(proto, quote=True)
             tip_text = (
                 "Look up {} ({})".format(tok.word, proto)
@@ -497,18 +589,41 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else "Look up {}".format(tok.word)
             )
             tip_attr = html.escape(tip_text, quote=True)
-            # Omit sentence and route to 'token' window; stopPropagation so clicking a word does not trigger whole-block range selection
-            out.append(
-                '<span class="sb-tok" role="button" tabindex="0" '
-                'data-word="{w}" data-proto="{p}" '
-                "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,'',this.dataset.proto,'token')\" "
-                'title="{tip}">{disp}</span>'.format(
-                    w=word_attr,
-                    p=proto_attr,
-                    tip=tip_attr,
-                    disp=disp,
+            if scope_attr:
+                tok_span = (
+                    '<span class="sb-tok" role="button" tabindex="0" '
+                    'data-word="{w}" data-proto="{p}" '
+                    "onclick=\"sbTokClick(event,'{sc}',{ti},this)\" "
+                    'title="{tip}">{disp}</span>'.format(
+                        sc=scope_attr,
+                        ti=t_idx,
+                        w=word_attr,
+                        p=proto_attr,
+                        tip=tip_attr,
+                        disp=disp,
+                    )
                 )
-            )
+                out.append(
+                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" '
+                    "onmouseenter=\"sbTokRangeHover('{sc}',{ti})\">"
+                    "{tok}"
+                    '<span class="sb-tok-bar" role="button" tabindex="-1" '
+                    "onclick=\"event.stopPropagation();sbTokRangeClick('{sc}',{ti})\" "
+                    'title="Click two bars to look up a token range"></span>'
+                    "</span>".format(sc=scope_attr, ti=t_idx, w=word_attr, tok=tok_span)
+                )
+            else:
+                out.append(
+                    '<span class="sb-tok" role="button" tabindex="0" '
+                    'data-word="{w}" data-proto="{p}" '
+                    "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,'',this.dataset.proto,'token')\" "
+                    'title="{tip}">{disp}</span>'.format(
+                        w=word_attr,
+                        p=proto_attr,
+                        tip=tip_attr,
+                        disp=disp,
+                    )
+                )
         return "".join(out)
 
     def _render_document_html(self) -> str:
@@ -540,16 +655,22 @@ class SentenceBreakdownWindow(closeashidewindow):
             )
         else:
             for s_idx, sb in enumerate(self._breakdowns):
+                sent_scope = "s-{}".format(s_idx)
                 sent_disp = self._render_tokens_html(
-                    sb.tokens, sb.sentence, sb.ruby_html or html.escape(sb.sentence)
+                    sb.tokens,
+                    sb.sentence,
+                    sb.ruby_html or html.escape(sb.sentence),
+                    scope_id=sent_scope,
                 )
                 sent_attr = html.escape(sb.sentence, quote=True)
                 block_cards: List[str] = []
                 for b_idx, block in enumerate(sb.blocks):
+                    blk_scope = "b-{}-{}".format(s_idx, b_idx)
                     blk_disp = self._render_tokens_html(
                         block.tokens,
                         block.sentence,
                         block.ruby_html or html.escape(block.text),
+                        scope_id=blk_scope,
                     )
                     blk_attr = html.escape(block.text, quote=True)
                     blk_sent_attr = html.escape(block.sentence, quote=True)
@@ -577,7 +698,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                         'onclick="sbBlockClick(event,{sidx},{bidx})" '
                         'onmouseenter="sbRangeHover({sidx},{bidx})">'
                         '<div class="sb-block-head">'
-                        '<span class="sb-block-title">{disp}</span>'
+                        '<span class="sb-block-title" onmouseleave="sbTokRangeLeave(\'{bscope}\')">{disp}</span>'
                         '<div class="sb-actions">'
                         '<button class="sb-btn" type="button" data-text="{w}" '
                         'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" title="Speak block">&#128266;</button>'
@@ -590,6 +711,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                         "</div>".format(
                             sidx=s_idx,
                             bidx=b_idx,
+                            bscope=blk_scope,
                             w=blk_attr,
                             s=blk_sent_attr,
                             disp=blk_disp,
@@ -601,7 +723,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                     '<section class="sb-sentence">'
                     '<header class="sb-sentence-head">'
                     '<span class="sb-badge">#{idx}</span>'
-                    '<span class="sb-sentence-text">{disp}</span>'
+                    '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\')">{disp}</span>'
                     '<div class="sb-actions">'
                     '<button class="sb-btn" type="button" data-text="{s}" '
                     'onclick="sbSpeak(this.dataset.text)" title="Speak sentence">&#128266;</button>'
@@ -613,6 +735,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                     '<div class="sb-blocks" onmouseleave="sbRangeLeave({sidx})">{blocks}</div>'
                     "</section>".format(
                         sidx=s_idx,
+                        sscope=sent_scope,
                         idx=s_idx + 1,
                         disp=sent_disp,
                         s=sent_attr,
@@ -672,8 +795,42 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-block-body .lunabare{padding:2px 0 !important;"
             "font-size:calc(var(--sb-fs) * var(--sb-cishu-scale)) !important;}"
             ".sb-muted{color:var(--muted);font-size:calc(1em * var(--sb-meta-scale));padding:2px 0;}"
-            "ruby rt{font-size:calc(1em * var(--sb-ruby-scale));opacity:0.75;}"
-            "</style></head><body>"
+            "ruby rt,rt{font-size:calc(1em * var(--sb-ruby-scale));opacity:0.75;"
+            "user-select:none;-webkit-user-select:none;}"
+            ".sb-badge,.sb-actions,.sb-tok-bar{user-select:none;-webkit-user-select:none;}"
+            ".sb-tok-wrap{display:inline-block;position:relative;vertical-align:bottom;"
+            "padding-bottom:var(--sb-tokbar-h,9px);margin-bottom:4px;border-radius:3px;}"
+            ".sb-tok-bar{position:absolute;left:1px;right:1px;bottom:0;"
+            "height:var(--sb-tokbar-h,9px);cursor:pointer;border-radius:2px;}"
+            ".sb-tok-bar::after{content:'';position:absolute;left:0;right:0;top:50%;"
+            "transform:translateY(-50%);height:max(2px,calc(var(--sb-tokbar-h,9px) * 0.35));"
+            "border-radius:2px;background:var(--border);transition:background 0.1s,height 0.1s;}"
+            ".sb-tok-bar:hover::after{background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            "body.sb-mode-toggle .sb-tok-wrap{padding-bottom:0;margin-bottom:0;}"
+            "body.sb-mode-toggle .sb-tok-bar{display:none;}"
+            "body.sb-range-mode .sb-tok:hover{text-decoration:underline dotted;}"
+            ".sb-tok-wrap.sb-tok-anchor .sb-tok,.sb-tok-wrap.sb-tok-selected .sb-tok{"
+            "background:rgba(59,130,246,0.16);}"
+            ".sb-tok-wrap.sb-tok-anchor .sb-tok-bar::after,.sb-tok-wrap.sb-tok-selected .sb-tok-bar::after{"
+            "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            ".sb-tok-wrap.sb-tok-preview .sb-tok{background:rgba(59,130,246,0.08);}"
+            ".sb-tok-wrap.sb-tok-preview .sb-tok-bar::after{"
+            "background:rgba(59,130,246,0.55);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.5));}"
+            '</style></head><body class="'
+            + (
+                " ".join(
+                    c
+                    for c in (
+                        "sb-mode-toggle"
+                        if globalconfig.get("sentencebreakdown_range_mode", "underbar")
+                        == "toggle"
+                        else "",
+                        "sb-range-mode" if self._range_mode else "",
+                    )
+                    if c
+                )
+            )
+            + '">'
             '<div class="sb-root">' + "".join(parts) + "</div>"
             '<div id="sb-range-bar">'
             '<span class="sb-range-label" id="sb-range-lbl"></span>'
@@ -695,11 +852,14 @@ class SentenceBreakdownWindow(closeashidewindow):
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
-            "var _sbAnchor=null,_sbCombined='';"
+            "var _sbAnchor=null,_sbTokAnchor=null,_sbCombined='';"
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
+            "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
             "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
-            "el.classList.remove('sb-range-anchor','sb-range-preview','sb-range-selected');});}"
-            "function sbRangeClear(){_sbAnchor=null;_sbCombined='';_sbClearClasses();"
+            "el.classList.remove('sb-range-anchor','sb-range-preview','sb-range-selected');});"
+            "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
+            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected');});}"
+            "function sbRangeClear(){_sbAnchor=null;_sbTokAnchor=null;_sbCombined='';_sbClearClasses();"
             "var bar=document.getElementById('sb-range-bar');if(bar)bar.classList.remove('sb-show');}"
             "function sbRangeLeave(sIdx){if(!_sbAnchor||_sbAnchor.sIdx!==sIdx)return;"
             "_sbBlocks(sIdx).forEach(function(el){el.classList.remove('sb-range-preview');});}"
@@ -708,16 +868,56 @@ class SentenceBreakdownWindow(closeashidewindow):
             "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
             "el.classList.toggle('sb-range-preview',i>=lo&&i<=hi&&i!==_sbAnchor.bIdx);});}"
             "function sbBlockClick(ev,sIdx,bIdx){"
-            "if(ev.target&&ev.target.closest('.sb-tok,button,a'))return;"
+            "if(ev.target&&ev.target.closest('.sb-tok,.sb-tok-bar,button,a'))return;"
             "var sel=window.getSelection?window.getSelection().toString().trim():'';"
             "if(sel)return;"
             "sbRangeClick(sIdx,bIdx);}"
+            "var _sbRangeMode=" + ("true" if self._range_mode else "false") + ";"
+            "function sbSetRangeMode(on){_sbRangeMode=!!on;"
+            "document.body.classList.toggle('sb-range-mode',_sbRangeMode);"
+            "if(!_sbRangeMode&&_sbTokAnchor)sbRangeClear();}"
+            "function sbSetRangeUiMode(mode){"
+            "document.body.classList.toggle('sb-mode-toggle',mode==='toggle');}"
+            "function sbTokClick(ev,sc,tIdx,el){"
+            "ev.stopPropagation();"
+            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
+            "if(sel)return;"
+            "if(_sbRangeMode){sbTokRangeClick(sc,tIdx);return;}"
+            "sbLookup(el.dataset.word,'',el.dataset.proto,'token');}"
+            "function sbTokRangeLeave(sc){if(!_sbTokAnchor||_sbTokAnchor.sc!==sc)return;"
+            "_sbTokItems(sc).forEach(function(el){el.classList.remove('sb-tok-preview');});}"
+            "function sbTokRangeHover(sc,tIdx){if(!_sbTokAnchor||_sbTokAnchor.sc!==sc)return;"
+            "var lo=Math.min(_sbTokAnchor.tIdx,tIdx),hi=Math.max(_sbTokAnchor.tIdx,tIdx);"
+            "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
+            "el.classList.toggle('sb-tok-preview',i>=lo&&i<=hi&&i!==_sbTokAnchor.tIdx);});}"
+            "function sbTokRangeClick(sc,tIdx){"
+            "var bar=document.getElementById('sb-range-bar'),lbl=document.getElementById('sb-range-lbl'),"
+            "txt=document.getElementById('sb-range-txt'),spk=document.getElementById('sb-range-spk'),"
+            "lkp=document.getElementById('sb-range-lkp');"
+            "if(!_sbTokAnchor||_sbTokAnchor.sc!==sc){"
+            "_sbAnchor=null;_sbClearClasses();_sbTokAnchor={sc:sc,tIdx:tIdx};_sbCombined='';"
+            "var el=document.querySelector('.sb-tok-wrap[data-scope=\"'+sc+'\"][data-tidx=\"'+tIdx+'\"]');"
+            "if(el)el.classList.add('sb-tok-anchor');"
+            "lbl.textContent='Token';txt.textContent='Click another token bar to look up range';"
+            "txt.title='';spk.style.display='none';lkp.style.display='none';bar.classList.add('sb-show');return;}"
+            "if(_sbTokAnchor.tIdx===tIdx){sbRangeClear();return;}"
+            "var lo=Math.min(_sbTokAnchor.tIdx,tIdx),hi=Math.max(_sbTokAnchor.tIdx,tIdx);"
+            "_sbClearClasses();var parts=[];"
+            "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
+            "if(i>=lo&&i<=hi){if(el.classList.contains('sb-tok-wrap'))el.classList.add('sb-tok-selected');"
+            "parts.push(el.dataset.word||'');}});"
+            "_sbTokAnchor=null;_sbCombined=parts.join('');"
+            "lbl.textContent='Tokens';txt.textContent=_sbCombined;txt.title=_sbCombined;"
+            "spk.style.display='';lkp.style.display='';"
+            "spk.onclick=function(){sbSpeak(_sbCombined);};"
+            "lkp.onclick=function(){sbLookup(_sbCombined,'','','token');};"
+            "bar.classList.add('sb-show');sbLookup(_sbCombined,'','','token');}"
             "function sbRangeClick(sIdx,bIdx){"
             "var bar=document.getElementById('sb-range-bar'),lbl=document.getElementById('sb-range-lbl'),"
             "txt=document.getElementById('sb-range-txt'),spk=document.getElementById('sb-range-spk'),"
             "lkp=document.getElementById('sb-range-lkp');"
             "if(!_sbAnchor||_sbAnchor.sIdx!==sIdx){"
-            "_sbClearClasses();_sbAnchor={sIdx:sIdx,bIdx:bIdx};_sbCombined='';"
+            "_sbTokAnchor=null;_sbClearClasses();_sbAnchor={sIdx:sIdx,bIdx:bIdx};_sbCombined='';"
             "var el=document.querySelector('.sb-block[data-sidx=\"'+sIdx+'\"][data-bidx=\"'+bIdx+'\"]');"
             "if(el)el.classList.add('sb-range-anchor');"
             "lbl.textContent='#'+(bIdx+1);txt.textContent='Click another block to combine & look up';"

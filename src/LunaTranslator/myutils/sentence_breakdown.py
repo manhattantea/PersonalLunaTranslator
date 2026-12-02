@@ -228,19 +228,33 @@ def tokenize_with_mecab(sentence: str) -> List[WordSegResult]:
         return []
 
 
+def _contains_kanji(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if (
+            0x4E00 <= code <= 0x9FFF
+            or 0x3400 <= code <= 0x4DBF
+            or 0xF900 <= code <= 0xFAFF
+            or code == 0x3005
+        ):
+            return True
+    return False
+
+
 def make_ruby_html(tokens: List[WordSegResult]) -> str:
     if not tokens:
         return ""
+    kana_only_mode = globalconfig.get("hira_vis_type", 0) in (0, 1)
     # Clone because MecabBase.parseastarget mutates .kana and .hidekana in place
     cloned = [
         WordSegResult(
             t.word,
-            kana=t.kana,
+            kana="" if (kana_only_mode and not _contains_kanji(t.word)) else t.kana,
             isdeli=t.isdeli,
             wordclass=t.wordclass,
             prototype=t._prototype,
             donthighlight=t.donthighlight,
-            hidekana=t.hidekana,
+            hidekana=t.hidekana or (kana_only_mode and not _contains_kanji(t.word)),
             info=t.info,
             isshit=t.isshit,
             specialinfo=t.specialinfo,

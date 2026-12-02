@@ -130,7 +130,7 @@ class _base:
         allsame = True
         for i in range(len(ruby)):
             html += ruby[i].word
-            if ruby[i].kana and (ruby[i].word != ruby[i].kana):
+            if ruby[i].kana and not ruby[i].hidekana and (ruby[i].word != ruby[i].kana):
                 allsame = False
                 html += "<rt>" + ruby[i].kana + "</rt>"
             else:
@@ -271,7 +271,6 @@ def splitstr(input_str: str, delimiters: "list[str]") -> "list[str]":
 
 
 class latin(_base):
-
     def parse(self, text: str):
         return (
             WordSegResult(_, donthighlight=True, isshit=not _.isascii())
@@ -280,7 +279,6 @@ class latin(_base):
 
 
 class jiebapinyin(_base):
-
     def parse(self, text: str):
         import jieba
         import pypinyin

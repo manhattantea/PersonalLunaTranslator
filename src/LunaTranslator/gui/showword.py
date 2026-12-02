@@ -2782,14 +2782,21 @@ class searchwordW(closeashidewindow):
     def _click_word_search_function(
         self, word: str, sentence=None, append=False, readydata=None, checklangs=False
     ):
-        self.showNormal()
+        was_hidden = (not self.isVisible()) or self.isMinimized()
+        if was_hidden:
+            self.showNormal()
         if self.__state != 2:
             return
         word = word.strip()
         if append:
             word = self.searchtext.text() + word
         self.search_function(
-            word, sentence, append, readydata=readydata, checklangs=checklangs
+            word,
+            sentence,
+            append,
+            readydata=readydata,
+            checklangs=checklangs,
+            focus=was_hidden,
         )
 
     def search_function(
@@ -2800,9 +2807,11 @@ class searchwordW(closeashidewindow):
         readydata=None,
         isfromhist=False,
         checklangs=False,
+        focus=True,
     ):
         self.searchtext.setText(word)
-        self.activate()
+        if focus:
+            self.activate()
         self.search(
             word,
             sentence,
