@@ -790,6 +790,56 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
             "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCombined='';"
+            # auto-scroll state for vertical block-drag selection
+            # track last pointer coordinates (clientX, clientY), active RAF handle, and previous frame timestamp
+            # define 56px top/bottom viewport edge hot zones, 4px/frame minimum speed, and 22px/frame maximum speed (at 60fps)
+            # _sbStopAutoScroll()
+            # if an auto-scroll animation frame is scheduled
+            # cancel it via cancelAnimationFrame and clear the RAF handle
+            # reset previous frame timestamp to 0
+            # _sbSyncBlockDragAtPointer()
+            # if _sbBlockDrag is inactive or pointer coordinates are unset
+            # return early
+            # clamp pointer (clientX, clientY) into visible viewport bounds [0..innerWidth-1] and [0..innerHeight-1]
+            # hit-test document.elementFromPoint(clampedX, clampedY) and look for closest .sb-block
+            # if hit block belongs to _sbBlockDrag.sIdx
+            # call sbBlockRangeEnter with its sIdx and bIdx and return
+            # fallback for 8px vertical gaps between cards or horizontal margin outside cards
+            # scan _sbBlocks(_sbBlockDrag.sIdx) bounding rects against pointer clientY
+            # if a block's top..bottom contains clientY
+            # call sbBlockRangeEnter for that block and return
+            # if clientY is above the first block of the sentence
+            # call sbBlockRangeEnter for the first block and return
+            # if clientY is below the last block of the sentence
+            # call sbBlockRangeEnter for the last block and return
+            # otherwise pick the block whose vertical midpoint is closest to clientY and call sbBlockRangeEnter
+            # _sbComputeAutoScrollDelta(clientY, dtMs)
+            # compute top-zone depth as (56 - clientY) and bottom-zone depth as (clientY - (innerHeight - 56))
+            # if neither depth is positive
+            # return 0
+            # normalize depth ratio to [0..1] over 56px (clamping at 1 when pointer moves past viewport edge)
+            # linearly interpolate speed from 4px/frame to 22px/frame and scale by (min(dtMs, 50) / 16.67) for frame-rate independence
+            # return negative delta for top zone (scroll up) or positive delta for bottom zone (scroll down)
+            # _sbAutoScrollStep(now)
+            # clear stored RAF handle
+            # if _sbBlockDrag is inactive
+            # stop auto-scroll and return
+            # compute elapsed dtMs since previous frame timestamp (defaulting to 16.67ms on first frame) and store now
+            # compute signed vertical delta via _sbComputeAutoScrollDelta(clientY, dtMs)
+            # if delta is 0
+            # stop auto-scroll and return
+            # record scrollY before scrolling and call window.scrollBy(0, delta)
+            # if window.scrollY changed
+            # call _sbSyncBlockDragAtPointer so newly scrolled-in blocks join the selection without requiring mouse movement
+            # schedule next _sbAutoScrollStep via requestAnimationFrame
+            # _sbUpdateAutoScroll()
+            # if _sbBlockDrag is inactive
+            # call _sbStopAutoScroll and return
+            # if pointer clientY is within 56px of top or bottom viewport edge
+            # if no RAF handle is active
+            # reset previous frame timestamp and schedule _sbAutoScrollStep via requestAnimationFrame
+            # else
+            # call _sbStopAutoScroll so middle-of-viewport drags consume zero idle animation frames
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
             "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
@@ -797,6 +847,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
             "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
             "function sbRangeClear(){_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
+            # also call _sbStopAutoScroll and clear stored pointer coordinates inside sbRangeClear
             "function sbCopyText(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
             "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
@@ -863,6 +914,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
             "document.body.classList.add('sb-dragging');"
+            # record initial pointer (ev.clientX, ev.clientY) for block-drag auto-scroll and scroll-sync
             "if(_sbBlockSel&&_sbBlockSel.sIdx===sIdx&&_sbBlockSel.lo<_sbBlockSel.hi&&(bIdx===_sbBlockSel.lo||bIdx===_sbBlockSel.hi)){"
             "var opp=(bIdx===_sbBlockSel.lo)?_sbBlockSel.hi:_sbBlockSel.lo;"
             "_sbBlockDrag={sIdx:sIdx,anchor:opp,end:bIdx,moved:false,isResize:true};return;}"
@@ -872,9 +924,11 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbBlockDblClick(ev,sIdx,bIdx){"
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();_sbBlockDrag=null;"
+            # call _sbStopAutoScroll and clear pointer coordinates on double-click cancel
             "document.body.classList.remove('sb-dragging');"
             "_sbCommitBlockSelection(sIdx,bIdx,bIdx);}"
             "function _sbFinishDrag(){"
+            # call _sbStopAutoScroll and clear pointer coordinates before committing drag selection
             "document.body.classList.remove('sb-dragging');"
             "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
             "if(d.isResize&&!d.moved)return;"
@@ -884,6 +938,11 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(b.isResize&&!b.moved){_sbCommitBlockSelection(b.sIdx,b.end,b.end);return;}"
             "var blo=Math.min(b.anchor,b.end),bhi=Math.max(b.anchor,b.end);"
             "_sbCommitBlockSelection(b.sIdx,blo,bhi);}}"
+            # attach mousemove on window (instead of document) so pointer coordinates keep updating when dragged past viewport edge
+            # inside mousemove while _sbBlockDrag is active:
+            # store (ev.clientX, ev.clientY)
+            # call _sbSyncBlockDragAtPointer to update selection across blocks and 8px gaps
+            # call _sbUpdateAutoScroll to start/stop edge scrolling
             "document.addEventListener('mousemove',function(ev){"
             "if(!_sbBlockDrag&&!_sbTokDrag)return;"
             "if((ev.buttons&1)===0){_sbFinishDrag();return;}"
@@ -891,6 +950,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "var blk=ev.target.closest('.sb-block');"
             "if(blk){var si=parseInt(blk.dataset.sidx,10),bi=parseInt(blk.dataset.bidx,10);"
             "if(si===_sbBlockDrag.sIdx)sbBlockRangeEnter(si,bi);}}});"
+            # listen to window 'scroll' (passive) so mouse-wheel scrolling during an active block drag also syncs selection via _sbSyncBlockDragAtPointer
             "document.addEventListener('dragstart',function(ev){"
             "if(_sbBlockDrag||_sbTokDrag)ev.preventDefault();});"
             "window.addEventListener('mouseup',_sbFinishDrag);"
