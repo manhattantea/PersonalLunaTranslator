@@ -828,6 +828,45 @@ _FONT_CTL = (
 )
 
 
+_RT_STYLE = "font-size:.6em;opacity:.8;"
+
+
+def _is_kanji(ch: str) -> bool:
+    # return true when ch code point is in CJK Unified (0x4E00..0x9FFF), Extension A (0x3400..0x4DBF), Compatibility (0xF900..0xFAFF), or iteration mark 々 (0x3005)
+    # otherwise return false
+
+
+def _to_hira(text: str) -> str:
+    # map each katakana character in 0x30A1..0x30F6 down by 0x60 to hiragana while leaving all other characters unchanged
+    # return the normalized string (same character length as text so match spans index directly into reading)
+
+
+def _ruby_html(surface: str, reading: str, underline: bool = False) -> str:
+    # normalize reading by stripping outer whitespace
+    # if surface is empty, reading is empty, reading equals surface, or surface contains no kanji per _is_kanji
+        # escape surface as plain HTML (wrapped in <u>...</u> when underline is true) and return
+
+    # partition surface into contiguous (text, is_kanji) runs so hiragana/katakana okurigana never receives furigana
+    for ch in surface:
+        # classify ch with _is_kanji and append to the current run when kind matches, else start a new run
+
+    # align kana runs against _to_hira(reading) using anchored full-string regex (non-greedy capture per kanji run, literal escaped kana per non-kanji run)
+    # if kanji run count is at most 8 and full-string regex matches _to_hira(reading)
+        # assemble HTML by walking runs in order
+        for run_text, run_is_kanji in runs:
+            # if run_is_kanji
+                # slice original reading at this capture group's span so reading script is preserved
+                # emit <ruby>{escaped run_text}<rt style="{_RT_STYLE}">{escaped slice}</rt></ruby>
+            # else
+                # emit escaped run_text with no ruby tag
+    # else
+        # fall back to whole-word <ruby>{escaped surface}<rt style="{_RT_STYLE}">{escaped reading}</rt></ruby> for irregular readings (e.g. 一ヶ月 -> いっかげつ)
+
+    # if underline is true
+        # wrap the assembled HTML in <u>...</u>
+    # return the assembled HTML
+
+
 def _wrap_open():
     ctl = _FONT_CTL if SHOW_FONT_BUTTONS else ""
     return (
@@ -1295,22 +1334,9 @@ class MyCishu(cishubase):
     def _context_html(self, cards, L, R, lo, hi, tr):
         if L == lo and R == hi:
             return ""
-        # Lazy import to avoid circular import: sentence_breakdown imports readingaid.
-        from myutils.sentence_breakdown import _contains_kanji
-
         parts = []
         for i in range(L, R + 1):
-            surface = cards[i]["surface"]
-            reading = (cards[i].get("reading") or "").strip()
-            tok = ("<u>{}</u>" if lo <= i <= hi else "{}").format(html.escape(surface))
-            if _contains_kanji(surface) and reading and reading != surface:
-                parts.append(
-                    '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
-                        tok, html.escape(reading)
-                    )
-                )
-            else:
-                parts.append(tok)
+            # render cards[i]["surface"] and cards[i].get("reading") via _ruby_html with underline=(lo <= i <= hi) and append to parts
         jp = "".join(parts)
         en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
         return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
@@ -1372,18 +1398,7 @@ class MyCishu(cishubase):
         self._remember_tts(word, sentence, context_text or c["surface"])
 
         out = [_wrap_open()]
-        from myutils.sentence_breakdown import _contains_kanji
-
-        surf = c["surface"]
-        rd = (c.get("reading") or "").strip()
-        if _contains_kanji(surf) and rd and rd != surf:
-            head_tok = (
-                '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
-                    html.escape(surf), html.escape(rd)
-                )
-            )
-        else:
-            head_tok = html.escape(surf)
+        # render c["surface"] and c.get("reading") into head_tok via _ruby_html so furigana sits only over kanji runs
         head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
         head += _verb_badge_html(_verb_class(c))
         if en:
@@ -1416,23 +1431,12 @@ class MyCishu(cishubase):
 
         out = [_wrap_open()]
         en = tr.get(word, "")
-        # Lazy import to avoid circular import: sentence_breakdown imports readingaid.
-        from myutils.sentence_breakdown import _contains_kanji
 
         span_text = "".join(c["surface"] for c in cards[lo : hi + 1])
         if "".join(span_text.split()) == "".join(word.split()):
             head_parts = []
             for c in cards[lo : hi + 1]:
-                surf = c["surface"]
-                rd = (c.get("reading") or "").strip()
-                if _contains_kanji(surf) and rd and rd != surf:
-                    head_parts.append(
-                        '<ruby>{}<rt style="font-size:.6em;opacity:.8;">{}</rt></ruby>'.format(
-                            html.escape(surf), html.escape(rd)
-                        )
-                    )
-                else:
-                    head_parts.append(html.escape(surf))
+                # render c["surface"] and c.get("reading") via _ruby_html and append to head_parts so okurigana has no ruby
             head_html = "".join(head_parts)
         else:
             head_html = html.escape(word)
