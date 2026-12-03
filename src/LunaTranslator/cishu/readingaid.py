@@ -859,30 +859,6 @@ def _ruby_html(surface: str, reading: str, underline: bool = False) -> str:
         out = html.escape(surface or "")
         return "<u>{}</u>".format(out) if underline else out
 
-
-def _strip_punct(text: str) -> str:
-    # remove characters whose Unicode category starts with P (punctuation), Z (space), S (symbol), or C (control)
-    # preserve letters, kanji, kana, modifier letters (e.g. ー and 々), and digits so ichi.moe surfaces align with quoted or spaced sentences
-
-
-def _ruby_align_cards(word: str, cards) -> str:
-    # walk word left to right, aligning each card surface onto word so punctuation, spaces, and unparsed tokens stay intact
-    # initialize cursor pos to 0, matched count to 0, and output parts list
-    for c in cards:
-        # read surface from c; if empty, skip this card
-        # search for surface in word starting at pos
-        # if found at idx
-            # if idx is greater than pos
-                # append html-escaped gap word[pos:idx] to preserve quotes, spaces, or skipped text
-            # append _ruby_html(surface, c.get("reading", ""))
-            # advance pos to idx + len(surface) and increment matched count
-
-    # if matched count is 0
-        # return html-escaped word unchanged
-    # if pos is less than len(word)
-        # append html-escaped trailing slice word[pos:]
-    # join and return output parts
-
     runs = []
     for ch in surface:
         k = _is_kanji(ch)
@@ -925,27 +901,35 @@ def _ruby_align_cards(word: str, cards) -> str:
 
 
 def _strip_punct(text: str) -> str:
-    # remove characters whose Unicode category starts with P (punctuation), Z (space), S (symbol), or C (control)
-    # preserve letters, kanji, kana, modifier letters (e.g. ー and 々), and digits so ichi.moe surfaces align with quoted or spaced sentences
+    # Keep letters, kanji, kana, modifier letters (ー, 々), and digits so ichi.moe surfaces align across quotes/spaces.
+    return "".join(
+        ch
+        for ch in (text or "")
+        if unicodedata.category(ch)[0] not in ("P", "Z", "S", "C")
+    )
 
 
 def _ruby_align_cards(word: str, cards) -> str:
-    # walk word left to right, aligning each card surface onto word so punctuation, spaces, and unparsed tokens stay intact
-    # initialize cursor pos to 0, matched count to 0, and output parts list
+    pos = 0
+    matched = 0
+    parts = []
     for c in cards:
-        # read surface from c; if empty, skip this card
-        # search for surface in word starting at pos
-        # if found at idx
-            # if idx is greater than pos
-                # append html-escaped gap word[pos:idx] to preserve quotes, spaces, or skipped text
-            # append _ruby_html(surface, c.get("reading", ""))
-            # advance pos to idx + len(surface) and increment matched count
+        surface = c.get("surface") or ""
+        if not surface:
+            continue
+        idx = word.find(surface, pos)
+        if idx >= 0:
+            if idx > pos:
+                parts.append(html.escape(word[pos:idx]))
+            parts.append(_ruby_html(surface, c.get("reading", "")))
+            pos = idx + len(surface)
+            matched += 1
 
-    # if matched count is 0
-        # return html-escaped word unchanged
-    # if pos is less than len(word)
-        # append html-escaped trailing slice word[pos:]
-    # join and return output parts
+    if matched == 0:
+        return html.escape(word)
+    if pos < len(word):
+        parts.append(html.escape(word[pos:]))
+    return "".join(parts)
 
 
 def _wrap_open():
@@ -1265,22 +1249,48 @@ class MyCishu(cishubase):
             if idx:
                 return idx[0], idx[-1]
 
-        # match after stripping punctuation and spaces omitted by ichi.moe (e.g. quotes, commas, spaces in Look Up Sentence)
-        # compute norm_word via _strip_punct(word)
-        # build norm_joined and norm_spans over cards using _strip_punct(c["surface"])
-        # if norm_word is non-empty and norm_joined contains norm_word
-            # return first and last card indices whose norm_spans overlap the matched range
+        # Match after stripping punctuation/spaces omitted by ichi.moe (e.g. quotes or spaces in Look Up Sentence).
+        norm_word = _strip_punct(word)
+        norm_surfaces = [_strip_punct(c["surface"]) for c in cards]
+        norm_joined, norm_spans = "", []
+        for ns in norm_surfaces:
+            norm_spans.append((len(norm_joined), len(norm_joined) + len(ns)))
+            norm_joined += ns
+        if norm_word:
+            npos = norm_joined.find(norm_word)
+            if npos >= 0:
+                nend = npos + len(norm_word)
+                idx = [
+                    i for i, (a, b) in enumerate(norm_spans) if a < nend and b > npos
+                ]
+                if idx:
+                    return idx[0], idx[-1]
 
-        # fallback for sentences where ichi.moe omits an unknown token in the middle of word
-        # if len(norm_word) is at least 2
-            # track best span as (matched_chars, -(last_idx - first_idx), first_idx, last_idx)
+        # Fallback when ichi.moe omits an unknown token in the middle of word.
+        if len(norm_word) >= 2:
+            best = None
             for start_i in range(len(cards)):
-                # scan cards from start_i forward with cursor pos = 0 over norm_word
-                # for each card with non-empty norm_surface found at or after pos in norm_word
-                    # advance pos past the match, add len(norm_surface) to matched_chars, and record first_idx and last_idx
-                # update best span when matched_chars is larger (or equal with a tighter card span)
-            # if best span has matched_chars at least 2 and matched_chars * 2 >= len(norm_word)
-                # return best (first_idx, last_idx)
+                pos = 0
+                matched_chars = 0
+                first_idx = -1
+                last_idx = -1
+                for i in range(start_i, len(cards)):
+                    ns = norm_surfaces[i]
+                    if not ns:
+                        continue
+                    found = norm_word.find(ns, pos)
+                    if found >= 0:
+                        pos = found + len(ns)
+                        matched_chars += len(ns)
+                        if first_idx < 0:
+                            first_idx = i
+                        last_idx = i
+                if first_idx >= 0:
+                    cand = (matched_chars, -(last_idx - first_idx), first_idx, last_idx)
+                    if best is None or cand > best:
+                        best = cand
+            if best is not None and best[0] >= 2 and best[0] * 2 >= len(norm_word):
+                return best[2], best[3]
 
         for i, c in enumerate(
             cards
@@ -1537,8 +1547,7 @@ class MyCishu(cishubase):
         out = [_wrap_open()]
         en = tr.get(word, "")
 
-        # align cards[lo..hi] onto word via _ruby_align_cards so quotes, spaces, and punctuation stay intact while kanji keep furigana
-        # assign result to head_html
+        head_html = _ruby_align_cards(word, cards[lo : hi + 1])
         out.append(
             '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
                 head_html, " → <b>{}</b>".format(html.escape(en)) if en else ""
