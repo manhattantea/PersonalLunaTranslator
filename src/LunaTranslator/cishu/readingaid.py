@@ -13,6 +13,7 @@ No external Python deps; ichi.moe HTML is parsed with a tiny tree builder below.
 import html
 import re
 import threading
+import unicodedata
 from urllib.parse import quote
 from cishu.cishubase import cishubase
 
@@ -832,39 +833,119 @@ _RT_STYLE = "font-size:.6em;opacity:.8;"
 
 
 def _is_kanji(ch: str) -> bool:
-    # return true when ch code point is in CJK Unified (0x4E00..0x9FFF), Extension A (0x3400..0x4DBF), Compatibility (0xF900..0xFAFF), or iteration mark 々 (0x3005)
-    # otherwise return false
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0xF900 <= code <= 0xFAFF
+        or code == 0x3005
+    )
 
 
 def _to_hira(text: str) -> str:
-    # map each katakana character in 0x30A1..0x30F6 down by 0x60 to hiragana while leaving all other characters unchanged
-    # return the normalized string (same character length as text so match spans index directly into reading)
+    return "".join(
+        chr(ord(ch) - 0x60) if 0x30A1 <= ord(ch) <= 0x30F6 else ch for ch in text
+    )
 
 
 def _ruby_html(surface: str, reading: str, underline: bool = False) -> str:
-    # normalize reading by stripping outer whitespace
-    # if surface is empty, reading is empty, reading equals surface, or surface contains no kanji per _is_kanji
-        # escape surface as plain HTML (wrapped in <u>...</u> when underline is true) and return
+    reading = (reading or "").strip()
+    if (
+        not surface
+        or not reading
+        or reading == surface
+        or not any(_is_kanji(ch) for ch in surface)
+    ):
+        out = html.escape(surface or "")
+        return "<u>{}</u>".format(out) if underline else out
 
-    # partition surface into contiguous (text, is_kanji) runs so hiragana/katakana okurigana never receives furigana
+
+def _strip_punct(text: str) -> str:
+    # remove characters whose Unicode category starts with P (punctuation), Z (space), S (symbol), or C (control)
+    # preserve letters, kanji, kana, modifier letters (e.g. ー and 々), and digits so ichi.moe surfaces align with quoted or spaced sentences
+
+
+def _ruby_align_cards(word: str, cards) -> str:
+    # walk word left to right, aligning each card surface onto word so punctuation, spaces, and unparsed tokens stay intact
+    # initialize cursor pos to 0, matched count to 0, and output parts list
+    for c in cards:
+        # read surface from c; if empty, skip this card
+        # search for surface in word starting at pos
+        # if found at idx
+            # if idx is greater than pos
+                # append html-escaped gap word[pos:idx] to preserve quotes, spaces, or skipped text
+            # append _ruby_html(surface, c.get("reading", ""))
+            # advance pos to idx + len(surface) and increment matched count
+
+    # if matched count is 0
+        # return html-escaped word unchanged
+    # if pos is less than len(word)
+        # append html-escaped trailing slice word[pos:]
+    # join and return output parts
+
+    runs = []
     for ch in surface:
-        # classify ch with _is_kanji and append to the current run when kind matches, else start a new run
+        k = _is_kanji(ch)
+        if runs and runs[-1][1] == k:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, k])
 
-    # align kana runs against _to_hira(reading) using anchored full-string regex (non-greedy capture per kanji run, literal escaped kana per non-kanji run)
-    # if kanji run count is at most 8 and full-string regex matches _to_hira(reading)
-        # assemble HTML by walking runs in order
+    kanji_runs = sum(1 for _, is_k in runs if is_k)
+    match = None
+    if kanji_runs <= 8:
+        pattern = "".join(
+            "(.+?)" if is_k else re.escape(_to_hira(txt)) for txt, is_k in runs
+        )
+        match = re.fullmatch(pattern, _to_hira(reading))
+
+    if match:
+        parts = []
+        group_idx = 1
         for run_text, run_is_kanji in runs:
-            # if run_is_kanji
-                # slice original reading at this capture group's span so reading script is preserved
-                # emit <ruby>{escaped run_text}<rt style="{_RT_STYLE}">{escaped slice}</rt></ruby>
-            # else
-                # emit escaped run_text with no ruby tag
-    # else
-        # fall back to whole-word <ruby>{escaped surface}<rt style="{_RT_STYLE}">{escaped reading}</rt></ruby> for irregular readings (e.g. 一ヶ月 -> いっかげつ)
+            if run_is_kanji:
+                start, end = match.span(group_idx)
+                group_idx += 1
+                parts.append(
+                    '<ruby>{}<rt style="{}">{}</rt></ruby>'.format(
+                        html.escape(run_text),
+                        _RT_STYLE,
+                        html.escape(reading[start:end]),
+                    )
+                )
+            else:
+                parts.append(html.escape(run_text))
+        out = "".join(parts)
+    else:
+        out = '<ruby>{}<rt style="{}">{}</rt></ruby>'.format(
+            html.escape(surface), _RT_STYLE, html.escape(reading)
+        )
 
-    # if underline is true
-        # wrap the assembled HTML in <u>...</u>
-    # return the assembled HTML
+    return "<u>{}</u>".format(out) if underline else out
+
+
+def _strip_punct(text: str) -> str:
+    # remove characters whose Unicode category starts with P (punctuation), Z (space), S (symbol), or C (control)
+    # preserve letters, kanji, kana, modifier letters (e.g. ー and 々), and digits so ichi.moe surfaces align with quoted or spaced sentences
+
+
+def _ruby_align_cards(word: str, cards) -> str:
+    # walk word left to right, aligning each card surface onto word so punctuation, spaces, and unparsed tokens stay intact
+    # initialize cursor pos to 0, matched count to 0, and output parts list
+    for c in cards:
+        # read surface from c; if empty, skip this card
+        # search for surface in word starting at pos
+        # if found at idx
+            # if idx is greater than pos
+                # append html-escaped gap word[pos:idx] to preserve quotes, spaces, or skipped text
+            # append _ruby_html(surface, c.get("reading", ""))
+            # advance pos to idx + len(surface) and increment matched count
+
+    # if matched count is 0
+        # return html-escaped word unchanged
+    # if pos is less than len(word)
+        # append html-escaped trailing slice word[pos:]
+    # join and return output parts
 
 
 def _wrap_open():
@@ -1183,6 +1264,24 @@ class MyCishu(cishubase):
             idx = [i for i, (a, b) in enumerate(spans) if a < end and b > pos]
             if idx:
                 return idx[0], idx[-1]
+
+        # match after stripping punctuation and spaces omitted by ichi.moe (e.g. quotes, commas, spaces in Look Up Sentence)
+        # compute norm_word via _strip_punct(word)
+        # build norm_joined and norm_spans over cards using _strip_punct(c["surface"])
+        # if norm_word is non-empty and norm_joined contains norm_word
+            # return first and last card indices whose norm_spans overlap the matched range
+
+        # fallback for sentences where ichi.moe omits an unknown token in the middle of word
+        # if len(norm_word) is at least 2
+            # track best span as (matched_chars, -(last_idx - first_idx), first_idx, last_idx)
+            for start_i in range(len(cards)):
+                # scan cards from start_i forward with cursor pos = 0 over norm_word
+                # for each card with non-empty norm_surface found at or after pos in norm_word
+                    # advance pos past the match, add len(norm_surface) to matched_chars, and record first_idx and last_idx
+                # update best span when matched_chars is larger (or equal with a tighter card span)
+            # if best span has matched_chars at least 2 and matched_chars * 2 >= len(norm_word)
+                # return best (first_idx, last_idx)
+
         for i, c in enumerate(
             cards
         ):  # dictionary-form / UniDic orthBase lookups (e.g. 感じる, 為る)
@@ -1336,7 +1435,13 @@ class MyCishu(cishubase):
             return ""
         parts = []
         for i in range(L, R + 1):
-            # render cards[i]["surface"] and cards[i].get("reading") via _ruby_html with underline=(lo <= i <= hi) and append to parts
+            parts.append(
+                _ruby_html(
+                    cards[i]["surface"],
+                    cards[i].get("reading", ""),
+                    underline=(lo <= i <= hi),
+                )
+            )
         jp = "".join(parts)
         en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
         return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
@@ -1398,7 +1503,7 @@ class MyCishu(cishubase):
         self._remember_tts(word, sentence, context_text or c["surface"])
 
         out = [_wrap_open()]
-        # render c["surface"] and c.get("reading") into head_tok via _ruby_html so furigana sits only over kanji runs
+        head_tok = _ruby_html(c["surface"], c.get("reading", ""))
         head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
         head += _verb_badge_html(_verb_class(c))
         if en:
@@ -1432,14 +1537,8 @@ class MyCishu(cishubase):
         out = [_wrap_open()]
         en = tr.get(word, "")
 
-        span_text = "".join(c["surface"] for c in cards[lo : hi + 1])
-        if "".join(span_text.split()) == "".join(word.split()):
-            head_parts = []
-            for c in cards[lo : hi + 1]:
-                # render c["surface"] and c.get("reading") via _ruby_html and append to head_parts so okurigana has no ruby
-            head_html = "".join(head_parts)
-        else:
-            head_html = html.escape(word)
+        # align cards[lo..hi] onto word via _ruby_align_cards so quotes, spaces, and punctuation stay intact while kanji keep furigana
+        # assign result to head_html
         out.append(
             '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
                 head_html, " → <b>{}</b>".format(html.escape(en)) if en else ""
