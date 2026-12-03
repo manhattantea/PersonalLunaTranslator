@@ -194,7 +194,7 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._pending_html: Optional[str] = None
         self.status_label: Optional[QLabel] = None
         self.webview: Optional[auto_select_webview] = None
-        # dedicated second Look Up Word window for single tokenized words/kanji (independent position & dictionary filter from main searchwordW)
+        # rename self._token_searchwordW -> self._sentence_searchwordW: dedicated secondary "Look Up Sentence" window for multi-token ranges, block selections, and full-block/sentence lookups (independent position & dictionary filter from main toolbar searchwordW "Look Up Word")
         self._token_searchwordW = None
 
         self.getnewsentencesignal.connect(self._on_new_hooked_text)
@@ -291,6 +291,10 @@ class SentenceBreakdownWindow(closeashidewindow):
         if cb is not None:
             cb.setText(text)
 
+    # rename _get_token_searchword_window -> _get_sentence_searchword_window
+    # lazy-create searchwordW with geo_key="sw_geo_sentence", dict_pref_key="sw_disabled_dicts_sentence", and window_title="Look Up Sentence"
+    # if "sw_geo_sentence" is not yet in globalconfig
+    # offset initial window position by QPoint(40, 40) from gobject.base.searchwordW
     def _get_token_searchword_window(self):
         if self._token_searchwordW is None and getattr(gobject, "base", None):
             base_sw = getattr(gobject.base, "searchwordW", None)
@@ -319,6 +323,11 @@ class SentenceBreakdownWindow(closeashidewindow):
         lookup_word = prototype if (prototype and use_origin) else word
         if not lookup_word or not getattr(gobject, "base", None):
             return
+        # Option B routing:
+        # if target == "token" (single token click)
+        # route to main gobject.base.searchwordW ("Look Up Word", shared with main toolbar)
+        # else (target == "phrase": multi-token drag, single block click, multi-block drag, or full-block/sentence button)
+        # route to self._get_sentence_searchword_window() ("Look Up Sentence")
         win = (
             self._get_token_searchword_window()
             if target == "token"
@@ -874,6 +883,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
+            # route single token (lo === hi) to 'token' ("Look Up Word") and multi-token drag (lo < hi, 2+ tokens in Sentence Header or Block Title) to 'phrase' ("Look Up Sentence")
             "sbLookup(_sbCombined,'',lo===hi?singleProto:'','token');}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"

@@ -2371,10 +2371,12 @@ class searchwordW(closeashidewindow):
         geo_key: str = "sw_geo",
         dict_pref_key: str = "sw_disabled_dicts",
         title_suffix: str = "",
+        # add optional window_title: str = "" parameter to allow an exact window title override (e.g., "Look Up Sentence") without altering the main toolbar searchwordW title
     ):
         # store per-window config keys so phrase/block window and token/word window have independent geometry and dictionary filters
         self._dict_pref_key = dict_pref_key
         self._title_suffix = title_suffix
+        # store self._window_title = window_title for setupUi
         super(searchwordW, self).__init__(
             parent,
             posinit=globalconfig.get(geo_key, create_centered_rect(500, 500).getRect()),
@@ -2586,6 +2588,10 @@ class searchwordW(closeashidewindow):
 
     def setupUi(self):
         self.historys = []
+        # if self._window_title is non-empty
+        # call self.setWindowTitle(self._window_title)
+        # else
+        # keep existing _TR("查词") + self._title_suffix / "查词" fallback so main toolbar Look Up Word window stays unchanged
         self.setWindowTitle(
             _TR("查词") + self._title_suffix if self._title_suffix else "查词"
         )
