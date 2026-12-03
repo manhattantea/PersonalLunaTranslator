@@ -194,8 +194,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._pending_html: Optional[str] = None
         self.status_label: Optional[QLabel] = None
         self.webview: Optional[auto_select_webview] = None
-        # rename self._token_searchwordW -> self._sentence_searchwordW: dedicated secondary "Look Up Sentence" window for multi-token ranges, block selections, and full-block/sentence lookups (independent position & dictionary filter from main toolbar searchwordW "Look Up Word")
-        self._token_searchwordW = None
+        # Dedicated secondary "Look Up Sentence" window (independent geometry & dictionary filter from main toolbar searchwordW)
+        self._sentence_searchwordW = None
 
         self.getnewsentencesignal.connect(self._on_new_hooked_text)
         self._progress_signal.connect(self._on_worker_progress)
@@ -291,26 +291,22 @@ class SentenceBreakdownWindow(closeashidewindow):
         if cb is not None:
             cb.setText(text)
 
-    # rename _get_token_searchword_window -> _get_sentence_searchword_window
-    # lazy-create searchwordW with geo_key="sw_geo_sentence", dict_pref_key="sw_disabled_dicts_sentence", and window_title="Look Up Sentence"
-    # if "sw_geo_sentence" is not yet in globalconfig
-    # offset initial window position by QPoint(40, 40) from gobject.base.searchwordW
-    def _get_token_searchword_window(self):
-        if self._token_searchwordW is None and getattr(gobject, "base", None):
+    def _get_sentence_searchword_window(self):
+        if self._sentence_searchwordW is None and getattr(gobject, "base", None):
             base_sw = getattr(gobject.base, "searchwordW", None)
             if base_sw is not None:
                 from gui.showword import searchwordW
 
                 win = searchwordW(
                     base_sw.parent(),
-                    geo_key="sw_geo_token",
-                    dict_pref_key="sw_disabled_dicts_token",
-                    title_suffix=" (Word)",
+                    geo_key="sw_geo_sentence",
+                    dict_pref_key="sw_disabled_dicts_sentence",
+                    window_title="Look Up Sentence",
                 )
-                if "sw_geo_token" not in globalconfig:
+                if "sw_geo_sentence" not in globalconfig:
                     win.move(base_sw.pos() + QPoint(40, 40))
-                self._token_searchwordW = win
-        return self._token_searchwordW
+                self._sentence_searchwordW = win
+        return self._sentence_searchwordW
 
     def _js_lookup(
         self,
@@ -323,15 +319,10 @@ class SentenceBreakdownWindow(closeashidewindow):
         lookup_word = prototype if (prototype and use_origin) else word
         if not lookup_word or not getattr(gobject, "base", None):
             return
-        # Option B routing:
-        # if target == "token" (single token click)
-        # route to main gobject.base.searchwordW ("Look Up Word", shared with main toolbar)
-        # else (target == "phrase": multi-token drag, single block click, multi-block drag, or full-block/sentence button)
-        # route to self._get_sentence_searchword_window() ("Look Up Sentence")
         win = (
-            self._get_token_searchword_window()
+            getattr(gobject.base, "searchwordW", None)
             if target == "token"
-            else getattr(gobject.base, "searchwordW", None)
+            else self._get_sentence_searchword_window()
         )
         if win is not None:
             win.search_word.emit(
@@ -799,64 +790,65 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
             "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCombined='';"
-            # auto-scroll state for vertical block-drag selection
-            # track last pointer coordinates (clientX, clientY), active RAF handle, and previous frame timestamp
-            # define 56px top/bottom viewport edge hot zones, 4px/frame minimum speed, and 22px/frame maximum speed (at 60fps)
-            # _sbStopAutoScroll()
-            # if an auto-scroll animation frame is scheduled
-            # cancel it via cancelAnimationFrame and clear the RAF handle
-            # reset previous frame timestamp to 0
-            # _sbSyncBlockDragAtPointer()
-            # if _sbBlockDrag is inactive or pointer coordinates are unset
-            # return early
-            # clamp pointer (clientX, clientY) into visible viewport bounds [0..innerWidth-1] and [0..innerHeight-1]
-            # hit-test document.elementFromPoint(clampedX, clampedY) and look for closest .sb-block
-            # if hit block belongs to _sbBlockDrag.sIdx
-            # call sbBlockRangeEnter with its sIdx and bIdx and return
-            # fallback for 8px vertical gaps between cards or horizontal margin outside cards
-            # scan _sbBlocks(_sbBlockDrag.sIdx) bounding rects against pointer clientY
-            # if a block's top..bottom contains clientY
-            # call sbBlockRangeEnter for that block and return
-            # if clientY is above the first block of the sentence
-            # call sbBlockRangeEnter for the first block and return
-            # if clientY is below the last block of the sentence
-            # call sbBlockRangeEnter for the last block and return
-            # otherwise pick the block whose vertical midpoint is closest to clientY and call sbBlockRangeEnter
-            # _sbComputeAutoScrollDelta(clientY, dtMs)
-            # compute top-zone depth as (56 - clientY) and bottom-zone depth as (clientY - (innerHeight - 56))
-            # if neither depth is positive
-            # return 0
-            # normalize depth ratio to [0..1] over 56px (clamping at 1 when pointer moves past viewport edge)
-            # linearly interpolate speed from 4px/frame to 22px/frame and scale by (min(dtMs, 50) / 16.67) for frame-rate independence
-            # return negative delta for top zone (scroll up) or positive delta for bottom zone (scroll down)
-            # _sbAutoScrollStep(now)
-            # clear stored RAF handle
-            # if _sbBlockDrag is inactive
-            # stop auto-scroll and return
-            # compute elapsed dtMs since previous frame timestamp (defaulting to 16.67ms on first frame) and store now
-            # compute signed vertical delta via _sbComputeAutoScrollDelta(clientY, dtMs)
-            # if delta is 0
-            # stop auto-scroll and return
-            # record scrollY before scrolling and call window.scrollBy(0, delta)
-            # if window.scrollY changed
-            # call _sbSyncBlockDragAtPointer so newly scrolled-in blocks join the selection without requiring mouse movement
-            # schedule next _sbAutoScrollStep via requestAnimationFrame
-            # _sbUpdateAutoScroll()
-            # if _sbBlockDrag is inactive
-            # call _sbStopAutoScroll and return
-            # if pointer clientY is within 56px of top or bottom viewport edge
-            # if no RAF handle is active
-            # reset previous frame timestamp and schedule _sbAutoScrollStep via requestAnimationFrame
-            # else
-            # call _sbStopAutoScroll so middle-of-viewport drags consume zero idle animation frames
+            "var _sbDragPt=null,_sbAutoScrollRaf=0,_sbAutoScrollLastTs=0;"
+            "var _SB_SCROLL_EDGE=56,_SB_SCROLL_MIN=4,_SB_SCROLL_MAX=22;"
+            "function _sbStopAutoScroll(){"
+            "if(_sbAutoScrollRaf){cancelAnimationFrame(_sbAutoScrollRaf);_sbAutoScrollRaf=0;}"
+            "_sbAutoScrollLastTs=0;}"
+            "function _sbSyncBlockDragAtPointer(){"
+            "if(!_sbBlockDrag||!_sbDragPt)return;"
+            "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
+            "var cx=Math.max(0,Math.min(maxX,_sbDragPt.x)),cy=Math.max(0,Math.min(maxY,_sbDragPt.y));"
+            "var hit=document.elementFromPoint(cx,cy);"
+            "var blk=hit&&hit.closest?hit.closest('.sb-block'):null;"
+            "if(blk&&parseInt(blk.dataset.sidx,10)===_sbBlockDrag.sIdx){"
+            "sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blk.dataset.bidx,10));return;}"
+            "var blocks=_sbBlocks(_sbBlockDrag.sIdx);"
+            "if(!blocks.length)return;"
+            "var py=_sbDragPt.y,best=null,bestDist=Infinity;"
+            "for(var i=0;i<blocks.length;i++){"
+            "var r=blocks[i].getBoundingClientRect();"
+            "if(py>=r.top&&py<=r.bottom){sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blocks[i].dataset.bidx,10));return;}"
+            "var d=Math.abs(py-(r.top+r.bottom)/2);"
+            "if(d<bestDist){bestDist=d;best=blocks[i];}}"
+            "if(py<blocks[0].getBoundingClientRect().top){sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blocks[0].dataset.bidx,10));return;}"
+            "if(py>blocks[blocks.length-1].getBoundingClientRect().bottom){sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blocks[blocks.length-1].dataset.bidx,10));return;}"
+            "if(best)sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(best.dataset.bidx,10));}"
+            "function _sbComputeAutoScrollDelta(clientY,dtMs){"
+            "var ih=window.innerHeight||0;"
+            "var topDepth=_SB_SCROLL_EDGE-clientY,botDepth=clientY-(ih-_SB_SCROLL_EDGE);"
+            "var depth=0,dir=0;"
+            "if(topDepth>0&&topDepth>=botDepth){depth=topDepth;dir=-1;}"
+            "else if(botDepth>0){depth=botDepth;dir=1;}"
+            "else return 0;"
+            "var ratio=Math.max(0,Math.min(1,depth/_SB_SCROLL_EDGE));"
+            "var speed=_SB_SCROLL_MIN+(_SB_SCROLL_MAX-_SB_SCROLL_MIN)*ratio;"
+            "var dt=Math.min(dtMs>0?dtMs:16.67,50);"
+            "return dir*speed*(dt/16.67);}"
+            "function _sbAutoScrollStep(now){"
+            "_sbAutoScrollRaf=0;"
+            "if(!_sbBlockDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "var dtMs=_sbAutoScrollLastTs?(now-_sbAutoScrollLastTs):16.67;"
+            "_sbAutoScrollLastTs=now;"
+            "var delta=_sbComputeAutoScrollDelta(_sbDragPt.y,dtMs);"
+            "if(!delta){_sbStopAutoScroll();return;}"
+            "var beforeY=window.scrollY;"
+            "window.scrollBy(0,delta);"
+            "if(window.scrollY!==beforeY)_sbSyncBlockDragAtPointer();"
+            "_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}"
+            "function _sbUpdateAutoScroll(){"
+            "if(!_sbBlockDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "var y=_sbDragPt.y,ih=window.innerHeight||0;"
+            "if(y<_SB_SCROLL_EDGE||y>ih-_SB_SCROLL_EDGE){"
+            "if(!_sbAutoScrollRaf){_sbAutoScrollLastTs=0;_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}}"
+            "else{_sbStopAutoScroll();}}"
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
             "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
             "el.classList.remove('sb-range-selected','sb-range-edge');});"
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
             "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
-            "function sbRangeClear(){_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
-            # also call _sbStopAutoScroll and clear stored pointer coordinates inside sbRangeClear
+            "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
             "function sbCopyText(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
             "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
@@ -883,8 +875,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
-            # route single token (lo === hi) to 'token' ("Look Up Word") and multi-token drag (lo < hi, 2+ tokens in Sentence Header or Block Title) to 'phrase' ("Look Up Sentence")
-            "sbLookup(_sbCombined,'',lo===hi?singleProto:'','token');}"
+            "sbLookup(_sbCombined,'',lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
             "if(tIdx!==_sbTokDrag.end){_sbTokDrag.moved=true;_sbTokDrag.end=tIdx;"
@@ -924,7 +915,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
             "document.body.classList.add('sb-dragging');"
-            # record initial pointer (ev.clientX, ev.clientY) for block-drag auto-scroll and scroll-sync
+            "_sbDragPt={x:ev.clientX,y:ev.clientY};"
             "if(_sbBlockSel&&_sbBlockSel.sIdx===sIdx&&_sbBlockSel.lo<_sbBlockSel.hi&&(bIdx===_sbBlockSel.lo||bIdx===_sbBlockSel.hi)){"
             "var opp=(bIdx===_sbBlockSel.lo)?_sbBlockSel.hi:_sbBlockSel.lo;"
             "_sbBlockDrag={sIdx:sIdx,anchor:opp,end:bIdx,moved:false,isResize:true};return;}"
@@ -934,11 +925,11 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbBlockDblClick(ev,sIdx,bIdx){"
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();_sbBlockDrag=null;"
-            # call _sbStopAutoScroll and clear pointer coordinates on double-click cancel
+            "_sbStopAutoScroll();_sbDragPt=null;"
             "document.body.classList.remove('sb-dragging');"
             "_sbCommitBlockSelection(sIdx,bIdx,bIdx);}"
             "function _sbFinishDrag(){"
-            # call _sbStopAutoScroll and clear pointer coordinates before committing drag selection
+            "_sbStopAutoScroll();_sbDragPt=null;"
             "document.body.classList.remove('sb-dragging');"
             "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
             "if(d.isResize&&!d.moved)return;"
@@ -948,19 +939,15 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(b.isResize&&!b.moved){_sbCommitBlockSelection(b.sIdx,b.end,b.end);return;}"
             "var blo=Math.min(b.anchor,b.end),bhi=Math.max(b.anchor,b.end);"
             "_sbCommitBlockSelection(b.sIdx,blo,bhi);}}"
-            # attach mousemove on window (instead of document) so pointer coordinates keep updating when dragged past viewport edge
-            # inside mousemove while _sbBlockDrag is active:
-            # store (ev.clientX, ev.clientY)
-            # call _sbSyncBlockDragAtPointer to update selection across blocks and 8px gaps
-            # call _sbUpdateAutoScroll to start/stop edge scrolling
-            "document.addEventListener('mousemove',function(ev){"
+            "window.addEventListener('mousemove',function(ev){"
             "if(!_sbBlockDrag&&!_sbTokDrag)return;"
             "if((ev.buttons&1)===0){_sbFinishDrag();return;}"
-            "if(_sbBlockDrag&&ev.target&&ev.target.closest){"
-            "var blk=ev.target.closest('.sb-block');"
-            "if(blk){var si=parseInt(blk.dataset.sidx,10),bi=parseInt(blk.dataset.bidx,10);"
-            "if(si===_sbBlockDrag.sIdx)sbBlockRangeEnter(si,bi);}}});"
-            # listen to window 'scroll' (passive) so mouse-wheel scrolling during an active block drag also syncs selection via _sbSyncBlockDragAtPointer
+            "if(_sbBlockDrag){"
+            "_sbDragPt={x:ev.clientX,y:ev.clientY};"
+            "_sbSyncBlockDragAtPointer();"
+            "_sbUpdateAutoScroll();}});"
+            "window.addEventListener('scroll',function(){"
+            "if(_sbBlockDrag)_sbSyncBlockDragAtPointer();},{passive:true});"
             "document.addEventListener('dragstart',function(ev){"
             "if(_sbBlockDrag||_sbTokDrag)ev.preventDefault();});"
             "window.addEventListener('mouseup',_sbFinishDrag);"
