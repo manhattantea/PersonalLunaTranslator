@@ -550,7 +550,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                     '<span class="sb-tok" role="button" tabindex="0" '
                     'data-word="{w}" data-proto="{p}" '
                     "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
-                    "ondblclick=\"sbTokDblClick(event,'{sc}',{ti})\" "
+                    # remove ondblclick handler so single click handles all token selections
                     'onclick="event.stopPropagation()" '
                     'title="{tip}">{disp}</span>'.format(
                         sc=scope_attr,
@@ -567,7 +567,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                     "{tok}"
                     '<span class="sb-tok-bar" role="button" tabindex="-1" '
                     "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
-                    "ondblclick=\"sbTokDblClick(event,'{sc}',{ti})\" "
+                    # remove ondblclick handler on token bar as well
                     'onclick="event.stopPropagation()" '
                     'title="Click for single word, drag for range, or drag endpoints to adjust"></span>'
                     "</span>".format(
@@ -886,13 +886,13 @@ class SentenceBreakdownWindow(closeashidewindow):
             "ev.preventDefault();ev.stopPropagation();"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
-            "_sbTokDrag={sc:sc,anchor:opp,end:tIdx,moved:false,isResize:true};return;}"
+            # store startEnd alongside anchor and end on _sbTokDrag with isResize true so mouseup can detect range change
+            # return early while preserving existing range highlight until drag moves or releases
+            "}"
             "_sbBlockDrag=null;_sbBlockSel=null;_sbTokSel=null;"
             "_sbTokDrag={sc:sc,anchor:tIdx,end:tIdx,moved:false,isResize:false};"
             "_sbPaintTokRange(sc,tIdx,tIdx);}"
-            "function sbTokDblClick(ev,sc,tIdx){"
-            "ev.preventDefault();ev.stopPropagation();_sbTokDrag=null;"
-            "_sbCommitTokSelection(sc,tIdx,tIdx);}"
+            # remove sbTokDblClick since single click now selects any token including range endpoints
             "function _sbPaintBlockRange(sIdx,lo,hi){"
             "_sbClearClasses();"
             "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
@@ -932,7 +932,12 @@ class SentenceBreakdownWindow(closeashidewindow):
             "_sbStopAutoScroll();_sbDragPt=null;"
             "document.body.classList.remove('sb-dragging');"
             "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
-            "if(d.isResize&&!d.moved)return;"
+            # if d.isResize is true
+            # if drag occurred and end differs from startEnd (token range increased or decreased)
+            # commit resized range [min(d.anchor, d.end), max(d.anchor, d.end)]
+            # else (no drag or dragged back to unchanged range)
+            # treat as single click on clicked endpoint and commit [d.startEnd, d.startEnd]
+            # return early
             "var lo=Math.min(d.anchor,d.end),hi=Math.max(d.anchor,d.end);"
             "_sbCommitTokSelection(d.sc,lo,hi);return;}"
             "if(_sbBlockDrag){var b=_sbBlockDrag;_sbBlockDrag=null;"

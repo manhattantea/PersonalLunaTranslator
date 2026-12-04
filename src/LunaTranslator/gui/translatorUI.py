@@ -753,13 +753,53 @@ class TranslatorWindow(resizableframeless):
             height = self.height() - dh
             self.translate_text.resize(self.width(), int(height))
 
+    def _iter_sentence_breakdown_windows(self):
+        # collect Sentence Breakdown related windows in stable order without duplicates
+        # return empty list when gobject.base is unavailable
+        # include Sentence Breakdown window when present on gobject.base
+        # include Look Up Sentence window from sentencebreakdown._sentence_searchwordW when already created
+        # include primary Look Up Word window from gobject.base.searchwordW when present
+        # include any extra Look Up Word windows from searchwordW.cachenewwindow
+        # skip null entries and yield each unique window once
+
+    def _minimize_sentence_breakdown_windows(self):
+        # guard against clobbering saved restore memory when hide_ runs while already hidden
+        # if _tray_minimized_sb_windows is already non-empty
+            # return early without modifying saved state
+
+        # snapshot and minimize only currently visible, non-minimized related windows
+        for win in self._iter_sentence_breakdown_windows():
+            # if window is not visible (user already closed or hid it)
+                # skip window so restore never reopens closed windows
+            # if window is already minimized (user minimized it prior to Minimize to Tray)
+                # leave window minimized and skip recording it so restore preserves prior minimized state
+            # record pair of (window, whether window was maximized) in _tray_minimized_sb_windows
+            # minimize window via showMinimized
+
+    def _restore_sentence_breakdown_windows(self):
+        # take and clear _tray_minimized_sb_windows so each hide/show cycle restores once
+        # if snapshot is empty
+            # return early
+
+        for win, was_maximized in snapshot:
+            # if window is no longer visible or is no longer minimized (user closed or restored it manually)
+                # skip window
+            # if was_maximized is true
+                # restore window via showMaximized
+            # else
+                # restore window via showNormal
+
     def hide_(self):
+        # minimize visible Sentence Breakdown related windows and remember which ones were minimized here
+        # call self._minimize_sentence_breakdown_windows
         if globalconfig.get("showintab", False):
             self.showMinimized()
         else:
             self.hide()
 
     def show_(self):
+        # restore Sentence Breakdown related windows that hide_ minimized before foregrounding main toolbar
+        # call self._restore_sentence_breakdown_windows
         if self.isMinimized():
             self.showNormal()
         if self.isHidden():
@@ -859,6 +899,7 @@ class TranslatorWindow(resizableframeless):
         self.setontopthread_lock = threading.Lock()
         self.ocr_once_follow_rect = None
         self.ocr_once_follow_inplace = False
+        # initialize _tray_minimized_sb_windows as empty list for Minimize to Tray restore memory
 
     def displayglobaltooltip_f(self, string):
         QToolTip.showText(QCursor.pos(), string, self)
