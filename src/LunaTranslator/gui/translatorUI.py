@@ -375,9 +375,7 @@ class TranslatorWindow(resizableframeless):
             from textio.textsource.ocrtext import ocrbox
 
             # img：框选完成时立即截的图，传给容器用于识别（不再重截）
-            gobject.base.safeinvokefunction.emit(
-                lambda: ocrbox(QRect(rect), img)
-            )
+            gobject.base.safeinvokefunction.emit(lambda: ocrbox(QRect(rect), img))
 
         rangeselct_function(createbox, hideshow=True)
 
@@ -396,9 +394,7 @@ class TranslatorWindow(resizableframeless):
             from textio.textsource.ocrtext import ocrbox
 
             img = imageCut(0, QRect(rect))
-            gobject.base.safeinvokefunction.emit(
-                lambda: ocrbox(QRect(rect), img)
-            )
+            gobject.base.safeinvokefunction.emit(lambda: ocrbox(QRect(rect), img))
         else:
             self.ocr_do_function(rect)
 
@@ -481,7 +477,9 @@ class TranslatorWindow(resizableframeless):
                 "sentencebreakdown",
                 buttonfunctions(
                     clicked=lambda: gobject.base.sentencebreakdown.showsignal.emit(),
-                    rightclick=lambda: gobject.base.sentencebreakdown.show_and_refresh(),
+                    rightclick=lambda: (
+                        gobject.base.sentencebreakdown.show_and_refresh()
+                    ),
                 ),
             ),
             (
@@ -702,7 +700,8 @@ class TranslatorWindow(resizableframeless):
                     middleclick,
                 )
             )
-        return results 
+        return results
+
     def buttondisplaychecker(self, name):
         belong = (
             globalconfig["toolbutton"]["buttons"][name]["belong"]
@@ -754,52 +753,62 @@ class TranslatorWindow(resizableframeless):
             self.translate_text.resize(self.width(), int(height))
 
     def _iter_sentence_breakdown_windows(self):
-        # collect Sentence Breakdown related windows in stable order without duplicates
-        # return empty list when gobject.base is unavailable
-        # include Sentence Breakdown window when present on gobject.base
-        # include Look Up Sentence window from sentencebreakdown._sentence_searchwordW when already created
-        # include primary Look Up Word window from gobject.base.searchwordW when present
-        # include any extra Look Up Word windows from searchwordW.cachenewwindow
-        # skip null entries and yield each unique window once
+        base = getattr(gobject, "base", None)
+        if base is None:
+            return []
+        candidates = []
+        sb = getattr(base, "sentencebreakdown", None)
+        if sb is not None:
+            candidates.append(sb)
+            candidates.append(getattr(sb, "_sentence_searchwordW", None))
+        sw = getattr(base, "searchwordW", None)
+        if sw is not None:
+            candidates.append(sw)
+            candidates.extend(getattr(sw, "cachenewwindow", None) or ())
+        windows_list = []
+        seen = set()
+        for win in candidates:
+            if win is None:
+                continue
+            win_id = id(win)
+            if win_id in seen:
+                continue
+            seen.add(win_id)
+            windows_list.append(win)
+        return windows_list
 
     def _minimize_sentence_breakdown_windows(self):
-        # guard against clobbering saved restore memory when hide_ runs while already hidden
-        # if _tray_minimized_sb_windows is already non-empty
-            # return early without modifying saved state
-
-        # snapshot and minimize only currently visible, non-minimized related windows
+        # Preserve prior restore snapshot if hide_ runs again while already hidden
+        if self._tray_minimized_sb_windows:
+            return
         for win in self._iter_sentence_breakdown_windows():
-            # if window is not visible (user already closed or hid it)
-                # skip window so restore never reopens closed windows
-            # if window is already minimized (user minimized it prior to Minimize to Tray)
-                # leave window minimized and skip recording it so restore preserves prior minimized state
-            # record pair of (window, whether window was maximized) in _tray_minimized_sb_windows
-            # minimize window via showMinimized
+            if not win.isVisible() or win.isMinimized():
+                continue
+            self._tray_minimized_sb_windows.append((win, win.isMaximized()))
+            win.showMinimized()
 
     def _restore_sentence_breakdown_windows(self):
-        # take and clear _tray_minimized_sb_windows so each hide/show cycle restores once
-        # if snapshot is empty
-            # return early
-
+        snapshot = self._tray_minimized_sb_windows
+        self._tray_minimized_sb_windows = []
+        if not snapshot:
+            return
         for win, was_maximized in snapshot:
-            # if window is no longer visible or is no longer minimized (user closed or restored it manually)
-                # skip window
-            # if was_maximized is true
-                # restore window via showMaximized
-            # else
-                # restore window via showNormal
+            if not win.isVisible() or not win.isMinimized():
+                continue
+            if was_maximized:
+                win.showMaximized()
+            else:
+                win.showNormal()
 
     def hide_(self):
-        # minimize visible Sentence Breakdown related windows and remember which ones were minimized here
-        # call self._minimize_sentence_breakdown_windows
+        self._minimize_sentence_breakdown_windows()
         if globalconfig.get("showintab", False):
             self.showMinimized()
         else:
             self.hide()
 
     def show_(self):
-        # restore Sentence Breakdown related windows that hide_ minimized before foregrounding main toolbar
-        # call self._restore_sentence_breakdown_windows
+        self._restore_sentence_breakdown_windows()
         if self.isMinimized():
             self.showNormal()
         if self.isHidden():
@@ -899,7 +908,7 @@ class TranslatorWindow(resizableframeless):
         self.setontopthread_lock = threading.Lock()
         self.ocr_once_follow_rect = None
         self.ocr_once_follow_inplace = False
-        # initialize _tray_minimized_sb_windows as empty list for Minimize to Tray restore memory
+        self._tray_minimized_sb_windows = []
 
     def displayglobaltooltip_f(self, string):
         QToolTip.showText(QCursor.pos(), string, self)
@@ -926,7 +935,9 @@ class TranslatorWindow(resizableframeless):
         )
         self.clear_text_signal.connect(self.cleartextarea)
         self.bindcropwindow_signal.connect(
-            functools.partial(NativeUtils.mouseselectwindow, self.bindcropwindowcallback)
+            functools.partial(
+                NativeUtils.mouseselectwindow, self.bindcropwindowcallback
+            )
         )
         self.quitf_signal.connect(self.close)
         self.fullsgame_signal.connect(self._fullsgame)
@@ -984,7 +995,9 @@ class TranslatorWindow(resizableframeless):
         self.initvalues()
         self.initsignals()
         self.titlebar = ButtonBar(self)
-        self.titlebar.buttonicon = lambda name, which:globalconfig["toolbutton"]["buttons"][name][which]
+        self.titlebar.buttonicon = lambda name, which: globalconfig["toolbutton"][
+            "buttons"
+        ][name][which]
         self.titlebar.buttondisplay = self.buttondisplaychecker
         self.titlebar.buttonrank = lambda: globalconfig["toolbutton"]["rank2"]
         self.titlebar.buttonalight = lambda name: globalconfig["toolbutton"]["buttons"][
@@ -1123,12 +1136,14 @@ class TranslatorWindow(resizableframeless):
         flow = os.path.basename(file).lower()
         checks = [
             (
-                lambda: (isfile and flow == "dicrc")
-                or ((not isfile) and os.path.isfile(os.path.join(file, "dicrc"))),
+                lambda: (
+                    (isfile and flow == "dicrc")
+                    or ((not isfile) and os.path.isfile(os.path.join(file, "dicrc")))
+                ),
                 self.__parsedropmecab,
             ),
             (
-                lambda: (isfile and flow.endswith(".mdx")),
+                lambda: isfile and flow.endswith(".mdx"),
                 self.__parsedropmdx,
             ),
             (lambda: isfile and flow.endswith(".json"), self.__parsedropjson),
@@ -1381,7 +1396,6 @@ class TranslatorWindow(resizableframeless):
 
     def changemousetransparentstate(self, idx):
         if idx == 0:
-
             globalconfig["mousetransparent"] = not globalconfig.get(
                 "mousetransparent", False
             )
