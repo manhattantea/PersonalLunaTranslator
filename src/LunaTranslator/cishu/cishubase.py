@@ -48,10 +48,10 @@ class cishubase(commonbase):
         return word, sentence, str(self.rawconfig)
 
     def result_cache_key_XX(self, word, sentence=None, offset=None):
-        # inspect signature of self.result_cache_key so 2-arg subclasses stay compatible
-        # if parameter count is at least 3
-            # return self.result_cache_key(word, sentence, offset)
-        # return self.result_cache_key(word, sentence)
+        sig = inspect.signature(self.result_cache_key)
+        if len(sig.parameters) >= 3:
+            return self.result_cache_key(word, sentence, offset)
+        return self.result_cache_key(word, sentence)
 
     def search_XX(self, word, sentence, offset=None):
         sig = inspect.signature(self.search)
@@ -60,8 +60,8 @@ class cishubase(commonbase):
             return self.search(word)
         elif len(params) == 2:
             return self.search(word, sentence)
-        # if len(params) >= 3
-            # return self.search(word, sentence, offset)
+        elif len(params) >= 3:
+            return self.search(word, sentence, offset)
 
     @property
     def canGetUrl(self) -> bool:
@@ -98,8 +98,9 @@ class cishubase(commonbase):
         if self.needinit:
             self.init()
             self.needinit = False
-        # build cache key through result_cache_key_XX(word, sentence, offset) so offset-aware dicts cache per occurrence
-        key = hashlib.md5(str(self.result_cache_key(word, sentence)).encode()).digest()
+        key = hashlib.md5(
+            str(self.result_cache_key_XX(word, sentence, offset)).encode()
+        ).digest()
         if key:
             cacheresult = self.__cache_results.get(key)
             if cacheresult:
@@ -109,8 +110,7 @@ class cishubase(commonbase):
         def _run():
             # 用普通函数消费生成器（multiapikeywrapper 对生成器的转发会
             # 丢 return 值）；错误照常抛给 wrapper 做多 key 轮换
-            # pass offset through to self.search_XX(word, sentence, offset)
-            ret = self.search_XX(word, sentence)
+            ret = self.search_XX(word, sentence, offset)
             if not isinstance(ret, types.GeneratorType):
                 return ret
             gen = ret
@@ -206,7 +206,6 @@ class cishubase(commonbase):
             file_content = serialize(self.__parserules(rules, _divclass))
             # print(file_content)
         except:
-
             print_exc()
         if divclass is None:
             return file_content, _divclass

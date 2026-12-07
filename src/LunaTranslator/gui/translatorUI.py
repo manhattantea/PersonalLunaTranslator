@@ -476,7 +476,6 @@ class TranslatorWindow(resizableframeless):
             (
                 "sentencebreakdown",
                 buttonfunctions(
-                    # route left-click to self._toggle_sentence_breakdown_windows so clicking minimizes/restores all related windows together
                     clicked=self._toggle_sentence_breakdown_windows,
                     rightclick=lambda: (
                         gobject.base.sentencebreakdown.show_and_refresh()
@@ -780,19 +779,31 @@ class TranslatorWindow(resizableframeless):
         return windows_list
 
     def _toggle_sentence_breakdown_windows(self):
-        # collect all currently visible and non-minimized windows from self._iter_sentence_breakdown_windows()
-        # (covers Sentence Breakdown, Look Up Word + cachenewwindow, Look Up Sentence, and Conjugations)
-        # if one or more related windows are currently active (visible and not minimized)
-            # save a fresh snapshot of (win, win.isMaximized()) into self._toolbar_minimized_sb_windows
-            # call win.showMinimized() on every active window in that list and return
-        # otherwise pop snapshot = self._toolbar_minimized_sb_windows and clear self._toolbar_minimized_sb_windows = []
-        # track restored = False
-        # for each (win, was_maximized) in snapshot:
-            # if win.isVisible() and win.isMinimized()
-                # call win.showMaximized() if was_maximized else win.showNormal()
-                # set restored = True
-        # if not restored
-            # open/restore Sentence Breakdown via gobject.base.sentencebreakdown.showsignal.emit()
+        active = [
+            win
+            for win in self._iter_sentence_breakdown_windows()
+            if win.isVisible() and not win.isMinimized()
+        ]
+        if active:
+            self._toolbar_minimized_sb_windows = [
+                (win, win.isMaximized()) for win in active
+            ]
+            for win in active:
+                win.showMinimized()
+            return
+
+        snapshot = self._toolbar_minimized_sb_windows
+        self._toolbar_minimized_sb_windows = []
+        restored = False
+        for win, was_maximized in snapshot:
+            if win.isVisible() and win.isMinimized():
+                if was_maximized:
+                    win.showMaximized()
+                else:
+                    win.showNormal()
+                restored = True
+        if not restored:
+            gobject.base.sentencebreakdown.showsignal.emit()
 
     def _minimize_sentence_breakdown_windows(self):
         # Preserve prior restore snapshot if hide_ runs again while already hidden
@@ -807,7 +818,6 @@ class TranslatorWindow(resizableframeless):
     def _restore_sentence_breakdown_windows(self):
         snapshot = self._tray_minimized_sb_windows
         self._tray_minimized_sb_windows = []
-        # initialize self._toolbar_minimized_sb_windows = [] separate from tray minimize snapshot so toolbar toggles and tray hides never overwrite each other
         if not snapshot:
             return
         for win, was_maximized in snapshot:
@@ -927,7 +937,8 @@ class TranslatorWindow(resizableframeless):
         self.ocr_once_follow_rect = None
         self.ocr_once_follow_inplace = False
         self._tray_minimized_sb_windows = []
-        # initialize self._toolbar_minimized_sb_windows = [] separate from tray minimize snapshot so toolbar toggles and tray hides never overwrite each other
+        # Kept separate from _tray_minimized_sb_windows so tray hide/restore and toolbar toggles never clobber each other.
+        self._toolbar_minimized_sb_windows = []
 
     def displayglobaltooltip_f(self, string):
         QToolTip.showText(QCursor.pos(), string, self)

@@ -1,1 +1,2 @@
+- readingaid | "Ichimoe Sentence Context", readingaid, context dictionary popup, immersion | src/LunaTranslator/cishu/
 - sentence-breakdown | "Sentence Breakdown", token minicards, readingaid, ichimoe, conjugation window, font settings | src/LunaTranslator/gui/

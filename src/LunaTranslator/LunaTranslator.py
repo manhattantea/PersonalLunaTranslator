@@ -95,12 +95,9 @@ def _same_ocr_source(a, b):
     """同一 OCR 来源判同：区域+修订（ocr_overlay_context）再加块序号。
     同一选框里内容相同的两个块是不同来源，不能因文本相同被判重复；
     普通字符串（无来源）之间仍按文本去重。"""
-    return (
-        getattr(a, "ocr_overlay_context", None)
-        == getattr(b, "ocr_overlay_context", None)
-        and getattr(a, "ocr_block_index", None)
-        == getattr(b, "ocr_block_index", None)
-    )
+    return getattr(a, "ocr_overlay_context", None) == getattr(
+        b, "ocr_overlay_context", None
+    ) and getattr(a, "ocr_block_index", None) == getattr(b, "ocr_block_index", None)
 
 
 class HistoryHelper:
@@ -416,7 +413,9 @@ class BASEOBJECT(QObject):
                 self.translation_ui.refreshtooliconsignal.emit()
                 try:
                     if self.autoswitchgameuid:
-                        gameuid, _ = findgameuidofpath(NativeUtils.GetProcessFileName(_pid))
+                        gameuid, _ = findgameuidofpath(
+                            NativeUtils.GetProcessFileName(_pid)
+                        )
                         if gameuid:
                             self.gameuid = gameuid
                 except:
@@ -493,7 +492,6 @@ class BASEOBJECT(QObject):
         if not res:
             return res
         for i, method in enumerate(self.processmethods):
-
             context = mp[i]
             try:
                 if method["object"].using:
@@ -691,19 +689,16 @@ class BASEOBJECT(QObject):
             len(text) < globalconfig["minlength"]
             or len(text) > globalconfig["maxlength"]
         ):
-
             if len(text) > globalconfig["maxlength"]:
                 text = text[: globalconfig["maxlength"]] + "……"
 
             if ocr_overlay_source is None:
-                self.translation_ui.displayraw1.emit(
-                    text, updateTranslate, is_auto_run
-                )
+                self.translation_ui.displayraw1.emit(text, updateTranslate, is_auto_run)
             if statusok and not isRefresh:
                 self.transhis.getnewsentencesignal.emit(text)
                 if hasattr(self, "sentencebreakdown"):
                     self.sentencebreakdown.getnewsentencesignal.emit(text)
-                # trigger background readingaid clause prefetch via self._prefetch_readingaid(text)
+                self._prefetch_readingaid(text)
             self.maybesetedittext(text)
             return
 
@@ -740,7 +735,7 @@ class BASEOBJECT(QObject):
             self.transhis.getnewsentencesignal.emit(text)
             if hasattr(self, "sentencebreakdown"):
                 self.sentencebreakdown.getnewsentencesignal.emit(text)
-            # trigger background readingaid clause prefetch via self._prefetch_readingaid(text)
+            self._prefetch_readingaid(text)
             try:
                 self.textsource.sqlqueueput((text, origin))
             except:
@@ -930,7 +925,6 @@ class BASEOBJECT(QObject):
             callback(result, 1)
             callback(result, 2)
         else:
-
             self.translators[engine].gettask(task)
 
     def __safecallback(self, waitforresultcallback, klass, result=None):
@@ -981,8 +975,11 @@ class BASEOBJECT(QObject):
                     # 原地显示（多块派发时非末块的迟到错误）也要在
                     # 主窗口报出来，不能静默丢弃
                     self.__erroroutput(
-                        classname, erroroutput, _showrawfunction,
-                        res, TextType.Error_translator,
+                        classname,
+                        erroroutput,
+                        _showrawfunction,
+                        res,
+                        TextType.Error_translator,
                     )
                     return
                 res = self.solveaftertrans(res, optimization_params)
@@ -1040,7 +1037,6 @@ class BASEOBJECT(QObject):
                 )
                 self.translation_ui.displayres.emit(displayreskwargs)
             if iter_res_status in (0, 2):  # 0为普通，1为iter，2为iter终止
-
                 if statusok:
                     if not waitforresultcallback:
                         self.history.appendtrans(currentsignature, classname, res)
@@ -1064,7 +1060,7 @@ class BASEOBJECT(QObject):
                         and (not read_trans_once_check)
                         and (
                             (globalconfig.get("toppest_translator") == classname)
-                            or ((not globalconfig.get("toppest_translator")))
+                            or (not globalconfig.get("toppest_translator"))
                         )
                     ):
                         self.readcurrent()
@@ -1457,7 +1453,7 @@ class BASEOBJECT(QObject):
         ismenulist = isinstance(widget, (QMenu, PopupWidget)) or (
             type(widget) == QFrame
         )
-        if ((not ismenulist)) and self.__dontshowintaborsetbackdrop(widget):
+        if (not ismenulist) and self.__dontshowintaborsetbackdrop(widget):
             return
         if ismenulist:
             pass
@@ -1517,15 +1513,21 @@ class BASEOBJECT(QObject):
         os.startfile(link)
 
     def _prefetch_readingaid(self, text: str):
-        # if text is empty or whitespace-only
-            # return early
-        # look up cishu = self.cishus.get("readingaid") if hasattr(self, "cishus") else None
-        # if cishu is None or lacks a callable prefetch attribute
-            # return early
-        # skip when source language is explicit and not supported by readingaid (e.g. non-Japanese games)
-        # if not cishu.is_src_auto and cishu.support_langs and cishu.srclang_1.code not in cishu.support_langs
-            # return early
-        # invoke cishu.prefetch(text) inside a try/except guard so prefetch errors never disrupt textgetmethod_1
+        if not text or not text.strip():
+            return
+        cishu = self.cishus.get("readingaid") if hasattr(self, "cishus") else None
+        if cishu is None or not callable(getattr(cishu, "prefetch", None)):
+            return
+        if (
+            not cishu.is_src_auto
+            and cishu.support_langs
+            and cishu.srclang_1.code not in cishu.support_langs
+        ):
+            return
+        try:
+            cishu.prefetch(text)
+        except Exception:
+            pass
 
     @threader
     def clickwordcallback(self, wordd: dict, which: str):
@@ -1550,7 +1552,7 @@ class BASEOBJECT(QObject):
                     dict(
                         word=word1,
                         sentence=sentence,
-                        # pass offset=word.offset so main dictionary lookup disambiguates repeated tokens
+                        offset=word.offset,
                         append=append,
                         checklangs=True,
                     )
@@ -1564,7 +1566,7 @@ class BASEOBJECT(QObject):
                     dict(
                         word=word1,
                         sentence=sentence,
-                        # pass offset=word.offset so hover/click tooltip lookup disambiguates repeated tokens
+                        offset=word.offset,
                         append=append,
                         fromhover=which == "hover",
                         checklangs=True,
@@ -1940,5 +1942,3 @@ class BASEOBJECT(QObject):
                 targetmod[k] = importlib.import_module("metadata." + k).searcher(k)
             except:
                 print_exc()
-
-

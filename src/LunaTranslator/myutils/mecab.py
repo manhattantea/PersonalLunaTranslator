@@ -67,11 +67,10 @@ class _base:
             if i:
                 hira += [WordSegResult("\n")]
             hira += h
-        # stamp 0-based character offset across every token in hira matching text indices
-        # set pos to 0
+        pos = 0
         for tok in hira:
-            # assign tok.offset = pos
-            # advance pos by len(tok.word)
+            tok.offset = pos
+            pos += len(tok.word)
         return hira
 
     def parse_singleline(self, text):

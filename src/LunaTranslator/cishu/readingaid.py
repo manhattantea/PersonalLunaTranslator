@@ -26,7 +26,9 @@ FONT_SIZE = 14  # Default base font size in px (10–28)
 LINE_HEIGHT = 1.5  # Default line spacing multiplier (1.0–2.5)
 SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of the popup
 AUDIO_PLAYS_CONTEXT = False
-PREFETCH_SENTENCE = True  # Pre-fetch active sentence clauses into _clause_cache in background
+PREFETCH_SENTENCE = (
+    True  # Pre-fetch active sentence clauses into _clause_cache in background
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -915,11 +917,11 @@ _FONT_CTL = (
     'style="color:inherit;text-decoration:none;padding:0 4px;" title="Larger font">A+</a>'
     "</span>"
     "<script>"
-    # sync localStorage('lunabare_base_fs') against data-base-fs so Settings font_size changes reset stale lunabare_fs
-    # keep lunabareAdj(d) clamping saved size within 10..28 and persisting lunabare_fs across same-base lookups
     "function lunabareApply(d){"
     "var el=document.querySelector('.lunabare');if(!el)return;"
     "var base=parseInt(el.getAttribute('data-base-fs'))||14;"
+    "var prevBase=parseInt(localStorage.getItem('lunabare_base_fs'));"
+    "if(prevBase!==base){localStorage.setItem('lunabare_base_fs',base);localStorage.removeItem('lunabare_fs');}"
     "var saved=parseInt(localStorage.getItem('lunabare_fs'))||base;"
     "if(d){saved=Math.max(10,Math.min(28,saved+d));localStorage.setItem('lunabare_fs',saved);}"
     "el.style.fontSize=saved+'px';"
@@ -1038,7 +1040,6 @@ def _wrap_open(
     line_height=LINE_HEIGHT,
     show_font_buttons=SHOW_FONT_BUTTONS,
 ):
-    # render outer .lunabare div using passed font_size, line_height, and optional _FONT_CTL when show_font_buttons is true
     ctl = _FONT_CTL if show_font_buttons else ""
     return (
         '<div class="lunabare" data-base-fs="{fs}" '
@@ -1059,26 +1060,68 @@ class MyCishu(cishubase):
         self._tr_cache = {}
         self._tts_cache = {}
         self._last_context_text = ""
-        # initialize self._cache_lock = threading.Lock() to guard _clause_cache, _tr_cache, _tts_cache, and _inflight
-        # initialize self._inflight = {} mapping clause string -> threading.Event for concurrent prefetch/hover deduplication
-        # initialize self._prefetch_gen = 0 monotonic counter to cancel stale background prefetches when new sentences arrive
+        self._cache_lock = threading.Lock()
+        self._inflight = {}
+        self._prefetch_gen = 0
 
     def _opt(self, key, default):
-        # read key from self.rawconfig (falling back to default when missing or invalid)
-        # clamp font_size to int in 10..28, line_height to float in 1.0..2.5, and bool keys via bool()
+        cfg = self.rawconfig if isinstance(self.rawconfig, dict) else {}
+        raw = cfg.get(key, default)
+        if raw is None:
+            raw = default
+        if key == "font_size":
+            try:
+                return max(10, min(28, int(raw)))
+            except (TypeError, ValueError):
+                return default
+        if key == "line_height":
+            try:
+                return max(1.0, min(2.5, float(raw)))
+            except (TypeError, ValueError):
+                return default
+        if isinstance(default, bool):
+            return bool(raw)
+        return raw
 
     @staticmethod
     def _live_audio_plays_context():
-        # read globalconfig["cishu"].get("readingaid", {}).get("args", {}).get("audio_plays_context", AUDIO_PLAYS_CONTEXT)
-        # fall back safely to AUDIO_PLAYS_CONTEXT if gobject/globalconfig is unavailable
+        try:
+            from myutils.config import globalconfig
+
+            return bool(
+                globalconfig.get("cishu", {})
+                .get("readingaid", {})
+                .get("args", {})
+                .get("audio_plays_context", AUDIO_PLAYS_CONTEXT)
+            )
+        except Exception:
+            return AUDIO_PLAYS_CONTEXT
 
     def _wrap_open(self):
-        # delegate to module _wrap_open using self._opt for font_size, line_height, and show_font_buttons
+        return _wrap_open(
+            font_size=self._opt("font_size", FONT_SIZE),
+            line_height=self._opt("line_height", LINE_HEIGHT),
+            show_font_buttons=self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
+        )
 
     def result_cache_key(self, word, sentence=None, offset=None):
-        # look up spoken under self._cache_lock via (word, sentence, offset) with fallback to (word, sentence, None)
-        # if spoken exists, update self._last_context_text and call self._set_audio_target(word, sentence, spoken, offset=offset)
-        # return tuple of word, sentence, offset, live font_size, line_height, show_font_buttons, audio_plays_context, str(self.rawconfig)
+        with self._cache_lock:
+            spoken = self._tts_cache.get((word, sentence, offset))
+            if spoken is None:
+                spoken = self._tts_cache.get((word, sentence, None))
+        if spoken:
+            self._last_context_text = spoken
+            self._set_audio_target(word, sentence, spoken, offset=offset)
+        return (
+            word,
+            sentence,
+            offset,
+            self._opt("font_size", FONT_SIZE),
+            self._opt("line_height", LINE_HEIGHT),
+            self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
+            self._opt("audio_plays_context", AUDIO_PLAYS_CONTEXT),
+            str(self.rawconfig),
+        )
 
     @staticmethod
     def _hook_music_btn(btn, host, get_ctx, gobject):
@@ -1090,24 +1133,27 @@ class MyCishu(cishubase):
             return
 
         def _play(*_args):
-            # unpack (cur, sent, off) from get_ctx() and check live MyCishu._live_audio_plays_context()
-            # look up tts_map[(cur, sent, off)] then fallback tts_map[(cur, sent, None)] before word-only fallback
-            # if live audio_plays_context is enabled and spoken is found, read spoken; otherwise read cur
-            cur, sent = get_ctx()
+            cur, sent, off = get_ctx()
             cur = (cur or "").strip()
             tts_map = getattr(gobject.base, "_lunabare_tts_map", None) or {}
-            spoken = tts_map.get((cur, sent))
+            spoken = tts_map.get((cur, sent, off))
+            if not spoken:
+                spoken = tts_map.get((cur, sent, None))
             if not spoken and sent is None:
                 # Fallback for clicks inside webview / manual lookup without sentence
                 spoken = next(
-                    (v for (w, _s), v in reversed(list(tts_map.items())) if w == cur),
+                    (
+                        v
+                        for k, v in reversed(list(tts_map.items()))
+                        if k and k[0] == cur
+                    ),
                     None,
                 )
             if not spoken:
                 pair = getattr(host, "_lunabare_tts", None)
                 if pair and cur in (pair[0], pair[1]) and pair[2] == sent:
                     spoken = pair[1]
-            if AUDIO_PLAYS_CONTEXT and spoken:
+            if MyCishu._live_audio_plays_context() and spoken:
                 gobject.base.read_text(spoken)
             elif cur:
                 gobject.base.read_text(cur)
@@ -1123,8 +1169,6 @@ class MyCishu(cishubase):
     def _set_audio_target(cls, word, sentence, context_text, offset=None):
         """Route LunaTranslator's audio buttons (hover popup + main window) to read `context_text`."""
         target = (context_text or word or "").strip()
-        # check live cls._live_audio_plays_context() instead of module constants (dead SET_SEARCHBOX_TO_CONTEXT removed)
-        # if not target or not live audio_plays_context: return early
         if not target or not cls._live_audio_plays_context():
             return
         try:
@@ -1168,8 +1212,8 @@ class MyCishu(cishubase):
                 gobject.base._lunabare_tts_map = tts_map
             elif len(tts_map) > 128:
                 tts_map.clear()
-            # store target under (word, sentence, offset) and also (word, sentence, None) fallback
-            tts_map[(word, sentence)] = target
+            tts_map[(word, sentence, offset)] = target
+            tts_map[(word, sentence, None)] = target
             host._lunabare_tts = (word, target, sentence)
 
         def _apply():
@@ -1178,7 +1222,6 @@ class MyCishu(cishubase):
                 wt = getattr(gobject.base, "WordViewTooltip", None)
                 if wt is not None and hasattr(wt, "view"):
                     _record(wt)
-                    # check live cls._live_audio_plays_context() and include getattr(wt.view, "currOffset", None) in get_ctx
                     if cls._live_audio_plays_context():
                         btn = _find_music_btn(
                             getattr(wt, "wbutton", None),
@@ -1190,6 +1233,7 @@ class MyCishu(cishubase):
                             lambda wt=wt: (
                                 getattr(wt.view, "currWord", ""),
                                 getattr(wt.view, "save_sentence", None),
+                                getattr(wt.view, "currOffset", None),
                             ),
                             gobject,
                         )
@@ -1200,8 +1244,9 @@ class MyCishu(cishubase):
                     windows = [base_sw] + list(getattr(base_sw, "cachenewwindow", []))
                     for sw in windows:
                         _record(sw)
-                        # check live cls._live_audio_plays_context() and include getattr(sw.wordviewer, "currOffset", None) in get_ctx
-                        if cls._live_audio_plays_context() and hasattr(sw, "soundbutton"):
+                        if cls._live_audio_plays_context() and hasattr(
+                            sw, "soundbutton"
+                        ):
                             cls._hook_music_btn(
                                 sw.soundbutton,
                                 sw,
@@ -1212,6 +1257,11 @@ class MyCishu(cishubase):
                                     getattr(
                                         getattr(sw, "wordviewer", None),
                                         "save_sentence",
+                                        None,
+                                    ),
+                                    getattr(
+                                        getattr(sw, "wordviewer", None),
+                                        "currOffset",
                                         None,
                                     ),
                                 ),
@@ -1241,10 +1291,10 @@ class MyCishu(cishubase):
         """Translate several short strings in parallel, with cache."""
         res, threads = {}, []
         for t in dict.fromkeys(x for x in texts if x):
-            # read self._tr_cache under self._cache_lock so concurrent lookups never race
-            if t in self._tr_cache:
-                res[t] = self._tr_cache[t]
-                continue
+            with self._cache_lock:
+                if t in self._tr_cache:
+                    res[t] = self._tr_cache[t]
+                    continue
 
             def run(t=t):
                 res[t] = self._gtx(t)
@@ -1254,95 +1304,330 @@ class MyCishu(cishubase):
             threads.append(th)
         for th in threads:
             th.join(5)
-        # update self._tr_cache under self._cache_lock (clear when > 256 entries)
-        for t, v in list(res.items()):
-            if v:
-                if len(self._tr_cache) > 256:
-                    self._tr_cache.clear()
-                self._tr_cache[t] = v
+        with self._cache_lock:
+            for t, v in list(res.items()):
+                if v:
+                    if len(self._tr_cache) > 256:
+                        self._tr_cache.clear()
+                    self._tr_cache[t] = v
         return res
 
     def _cards(self, clause):
-        # synchronize cache lookup and per-clause in-flight deduplication under self._cache_lock
-        # if clause is already in self._clause_cache
-            # return cached card list immediately
-        # if clause has an active threading.Event in self._inflight
-            # release lock and wait up to 6 seconds on that event so hover joins an active prefetch instead of sending a duplicate request
-            # re-acquire lock and return self._clause_cache[clause] if populated
-        # register a new threading.Event in self._inflight[clause] under lock before issuing network request
-        # fetch https://ichi.moe/cl/qr/?q= + quote(clause) with headers=self.headers and timeout=5, then parse with _parse_cards(page)
-        # under lock store parsed cards into self._clause_cache (clearing if len > 32)
-        # in finally block under lock remove self._inflight[clause] and call event.set() so waiting threads always wake
-        # return parsed cards
+        with self._cache_lock:
+            if clause in self._clause_cache:
+                return self._clause_cache[clause]
+            wait_ev = self._inflight.get(clause)
+            if wait_ev is None:
+                ev = threading.Event()
+                self._inflight[clause] = ev
+            else:
+                ev = None
+
+        if wait_ev is not None:
+            wait_ev.wait(6)
+            with self._cache_lock:
+                if clause in self._clause_cache:
+                    return self._clause_cache[clause]
+                if clause not in self._inflight:
+                    ev = threading.Event()
+                    self._inflight[clause] = ev
+
+        try:
+            page = self.proxysession.get(
+                "https://ichi.moe/cl/qr/?q=" + quote(clause),
+                headers=self.headers,
+                timeout=5,
+            ).text
+            cards = _parse_cards(page)
+            with self._cache_lock:
+                if len(self._clause_cache) > 32:
+                    self._clause_cache.clear()
+                self._clause_cache[clause] = cards
+            return cards
+        finally:
+            if ev is not None:
+                with self._cache_lock:
+                    if self._inflight.get(clause) is ev:
+                        self._inflight.pop(clause, None)
+                ev.set()
 
     def prefetch(self, sentence: str):
-        # gate on self._opt("prefetch_sentence", PREFETCH_SENTENCE) and non-empty sentence
-        # if disabled or sentence is empty/whitespace
-            # return early
-        # extract unique non-empty clause strings from self._clause_spans(sentence)
-        # filter out clauses longer than 120 characters and cap to first 4 clauses per sentence
-        # if no clauses remain
-            # return early
-        # increment self._prefetch_gen under self._cache_lock and capture my_gen so rapid dialogue skipping abandons stale prefetches
-        # spawn background daemon thread _worker iterating over capped clauses:
-            # before each clause, abort loop if self._prefetch_gen != my_gen
-            # skip clause if already present in self._clause_cache or self._inflight under self._cache_lock
-            # call self._cards(clause) inside try/except so offline/timeout failures stay silent
+        if not self._opt("prefetch_sentence", PREFETCH_SENTENCE):
+            return
+        if not sentence or not sentence.strip():
+            return
+        seen = set()
+        clauses = []
+        for _start, _end, clause in self._clause_spans(sentence):
+            if not clause or len(clause) > 120 or clause in seen:
+                continue
+            seen.add(clause)
+            clauses.append(clause)
+            if len(clauses) >= 4:
+                break
+        if not clauses:
+            return
+        with self._cache_lock:
+            self._prefetch_gen += 1
+            my_gen = self._prefetch_gen
+
+        def _worker():
+            for clause in clauses:
+                with self._cache_lock:
+                    if self._prefetch_gen != my_gen:
+                        return
+                    if clause in self._clause_cache or clause in self._inflight:
+                        continue
+                try:
+                    self._cards(clause)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # ---------------- helpers ----------------
     @staticmethod
     def _clause_spans(sentence):
-        # split sentence on (?<=[、。！？!?…\n]) while tracking exact 0-based (start, end) indices in sentence
-        # merge any short piece (< 5 non-[、。！？!?…\s] chars) with its immediate successor piece and advance by 2 (matching sentence_breakdown._split_subclauses)
-        # strip leading whitespace (advancing start) and trailing [、。！？!?…\s]+ (shrinking end)
-        # return list of (clause_start, clause_end, clause_text) tuples for every non-empty clause
+        raw_pieces = []
+        start = 0
+        for m in re.finditer(r"[、。！？!?…\n]", sentence):
+            end = m.end()
+            if sentence[start:end].strip():
+                raw_pieces.append((start, end))
+            start = end
+        if start < len(sentence) and sentence[start:].strip():
+            raw_pieces.append((start, len(sentence)))
+
+        spans = []
+        i = 0
+        while i < len(raw_pieces):
+            a, b = raw_pieces[i]
+            # Merge short (<5 non-punct char) pieces with their successor to match sentence_breakdown._split_subclauses.
+            if len(re.sub(r"[、。！？!?…\s]", "", sentence[a:b])) < 5 and i + 1 < len(
+                raw_pieces
+            ):
+                b = raw_pieces[i + 1][1]
+                i += 2
+            else:
+                i += 1
+            while a < b and sentence[a].isspace():
+                a += 1
+            m_trail = re.search(r"[、。！？!?…\s]+$", sentence[a:b])
+            if m_trail:
+                b -= len(m_trail.group(0))
+            if a < b:
+                spans.append((a, b, sentence[a:b]))
+        return spans
 
     @classmethod
     def _clause_of(cls, word, sentence, offset=None):
-        # return (clause_text, clause_offset) tuple where clause_offset is 0-based index inside clause_text or None
-        # if not sentence
-            # return (word, None)
-        # compute spans = cls._clause_spans(sentence); if empty, return (word, None)
-        # when offset is an integer within 0 <= offset < len(sentence)
-            # find span (a, b, text) where a <= offset < b (or fallback to nearest span if offset sits on trimmed punctuation)
-            # return (text, max(0, min(len(text), offset - a)))
-        # fallback when offset is None: preserve exact matching priority over spans' clause texts:
-            # 1. single-kana word boundary match (?:^|[^ぁ-んァ-ヶー])word | word(?:$|[、。！？!?…\s])
-            # 2. direct word substring match
-            # 3. UniDic-2.1.2 prototype/orthBase alias and stem probes (為る/居る/有る/無い/来る/事/物, word[:-1], word[:-2])
-            # 4. single-span sentence fallback vs bare word
-        # return (matched_clause, None)
+        if not sentence:
+            return word, None
+        spans = cls._clause_spans(sentence)
+        if not spans:
+            return word, None
+
+        if (
+            isinstance(offset, int)
+            and not isinstance(offset, bool)
+            and 0 <= offset < len(sentence)
+        ):
+            for a, b, text in spans:
+                if a <= offset < b:
+                    return text, offset - a
+            a, _b, text = min(
+                spans,
+                key=lambda sp: sp[0] - offset if offset < sp[0] else offset - sp[1] + 1,
+            )
+            return text, max(0, min(len(text), offset - a))
+
+        if len(word) == 1 and "\u3040" <= word <= "\u30ff":
+            pat = re.compile(
+                rf"(?:^|[^ぁ-んァ-ヶー]){re.escape(word)}|{re.escape(word)}(?:$|[、。！？!?…\s])"
+            )
+            for _a, _b, text in spans:
+                if pat.search(text):
+                    return text, None
+
+        for _a, _b, text in spans:
+            if word in text:
+                return text, None
+
+        # UniDic-2.1.2 prototype/orthBase fallback (e.g. 落ちる -> 落ち, 為る -> し/する, 居る -> い)
+        aliases = {
+            "為る": ("する", "し", "せ", "さ"),
+            "居る": ("いる", "い"),
+            "有る": ("ある", "あっ"),
+            "無い": ("ない", "なかっ"),
+            "来る": ("くる", "来", "こ", "き"),
+            "事": ("こと",),
+            "物": ("もの",),
+        }
+        probes = list(aliases.get(word, ()))
+        if len(word) >= 2:
+            probes.append(word[:-1])
+        if len(word) >= 4:
+            probes.append(word[:-2])
+        for probe in probes:
+            if not probe:
+                continue
+            for _a, _b, text in spans:
+                if probe in text:
+                    return text, None
+
+        return (spans[0][2], None) if len(spans) == 1 else (word, None)
 
     @staticmethod
     def _card_spans_in_clause(cards, clause):
-        # map each card's surface sequentially to (start, end) character indices inside clause
-        # maintain cursor pos = 0; for each card:
-            # search clause.find(surface, pos) when clause and surface are non-empty
-            # if found -> record (idx, idx + len(surface)) and set pos = idx + len(surface)
-            # else -> record (pos, pos + len(surface)) and advance pos by len(surface)
-        # return list of (start, end) tuples aligned 1-to-1 with cards
+        spans = []
+        pos = 0
+        for c in cards:
+            surface = c.get("surface") or ""
+            if clause and surface:
+                idx = clause.find(surface, pos)
+                if idx >= 0:
+                    spans.append((idx, idx + len(surface)))
+                    pos = idx + len(surface)
+                    continue
+            spans.append((pos, pos + len(surface)))
+            pos += len(surface)
+        return spans
 
     @classmethod
     def _locate(cls, cards, word, offset=None, clause=None):
-        # build card_spans via cls._card_spans_in_clause(cards, clause) when offset is not None
-        # define helper _pick(candidates) selecting candidate (lo, hi):
-            # if not candidates -> return None
-            # if offset is None or len(candidates) == 1 -> return candidates[0]
-            # score each (lo, hi) using its clause span (a, b) = (card_spans[lo][0], card_spans[hi][1]):
-                # prefer spans containing offset (a <= offset < b), tie-break by smallest distance abs(a - offset), then shortest span (hi - lo), then leftmost lo
-            # return lowest-scoring (lo, hi)
-        # 1. exact surface matches: collect all (i, i) where c["surface"] == word; if any, return _pick(exact)
-        # 2. short pure-kana morpheme (len <= 2, \u3040..\u30ff or ー):
-            # collect all compound-part exact matches -> if any, return _pick(...)
-            # collect all compound-part or pred/te prefix/suffix matches -> if any, return _pick(...)
-        # 3. contiguous substring matches across joined card surfaces:
-            # find ALL occurrences of word in joined (advancing start by 1) and map each to (idx[0], idx[-1]) -> if any, return _pick(...)
-        # 4. punctuation-stripped norm_joined matches via _strip_punct:
-            # find ALL occurrences of norm_word in norm_joined and map each to (idx[0], idx[-1]) -> if any, return _pick(...)
-        # 5. keep existing omitted-unknown-token best-overlap fallback for len(norm_word) >= 2
-        # 6. dictionary-form / UniDic orthBase matches (word == _base(c) or word in surface or word == _base(part)):
-            # collect all matching (i, i) -> if any, return _pick(...)
-        # return None
+        card_spans = (
+            cls._card_spans_in_clause(cards, clause) if offset is not None else None
+        )
+
+        def _pick(candidates):
+            if not candidates:
+                return None
+            if offset is None or len(candidates) == 1:
+                return candidates[0]
+
+            def _score(cand):
+                lo, hi = cand
+                a = card_spans[lo][0]
+                b = card_spans[hi][1]
+                contains = 0 if a <= offset < b else 1
+                return (contains, abs(a - offset), hi - lo, lo)
+
+            return min(candidates, key=_score)
+
+        exact = [(i, i) for i, c in enumerate(cards) if c["surface"] == word]
+        if exact:
+            return _pick(exact)
+
+        # Short pure-kana morpheme (e.g. こ in 聞こえてこなかった, た in 作った):
+        # check compound part / predicate boundaries before matching mid-word kana in nouns/adverbs.
+        if len(word) <= 2 and all(
+            "\u3040" <= ch <= "\u30ff" or ch == "ー" for ch in word
+        ):
+            part_exact = [
+                (i, i)
+                for i, c in enumerate(cards)
+                if any(p["surface"] == word for p in c["parts"])
+            ]
+            if part_exact:
+                return _pick(part_exact)
+            affix_hits = [
+                (i, i)
+                for i, c in enumerate(cards)
+                if any(
+                    p["surface"].startswith(word) or p["surface"].endswith(word)
+                    for p in c["parts"]
+                )
+                or (
+                    _kind(c) in ("pred", "te")
+                    and (c["surface"].startswith(word) or c["surface"].endswith(word))
+                )
+            ]
+            if affix_hits:
+                return _pick(affix_hits)
+
+        joined, spans = "", []
+        for c in cards:
+            spans.append((len(joined), len(joined) + len(c["surface"])))
+            joined += c["surface"]
+        if word:
+            cands = []
+            start = 0
+            while True:
+                pos = joined.find(word, start)
+                if pos < 0:
+                    break
+                end = pos + len(word)
+                idx = [i for i, (a, b) in enumerate(spans) if a < end and b > pos]
+                if idx:
+                    cand = (idx[0], idx[-1])
+                    if cand not in cands:
+                        cands.append(cand)
+                start = pos + 1
+            if cands:
+                return _pick(cands)
+
+        # Match after stripping punctuation/spaces omitted by ichi.moe (e.g. quotes or spaces in Look Up Sentence).
+        norm_word = _strip_punct(word)
+        norm_surfaces = [_strip_punct(c["surface"]) for c in cards]
+        norm_joined, norm_spans = "", []
+        for ns in norm_surfaces:
+            norm_spans.append((len(norm_joined), len(norm_joined) + len(ns)))
+            norm_joined += ns
+        if norm_word:
+            ncands = []
+            start = 0
+            while True:
+                npos = norm_joined.find(norm_word, start)
+                if npos < 0:
+                    break
+                nend = npos + len(norm_word)
+                idx = [
+                    i for i, (a, b) in enumerate(norm_spans) if a < nend and b > npos
+                ]
+                if idx:
+                    cand = (idx[0], idx[-1])
+                    if cand not in ncands:
+                        ncands.append(cand)
+                start = npos + 1
+            if ncands:
+                return _pick(ncands)
+
+        # Fallback when ichi.moe omits an unknown token in the middle of word.
+        if len(norm_word) >= 2:
+            best = None
+            for start_i in range(len(cards)):
+                pos = 0
+                matched_chars = 0
+                first_idx = -1
+                last_idx = -1
+                for i in range(start_i, len(cards)):
+                    ns = norm_surfaces[i]
+                    if not ns:
+                        continue
+                    found = norm_word.find(ns, pos)
+                    if found >= 0:
+                        pos = found + len(ns)
+                        matched_chars += len(ns)
+                        if first_idx < 0:
+                            first_idx = i
+                        last_idx = i
+                if first_idx >= 0:
+                    cand = (matched_chars, -(last_idx - first_idx), first_idx, last_idx)
+                    if best is None or cand > best:
+                        best = cand
+            if best is not None and best[0] >= 2 and best[0] * 2 >= len(norm_word):
+                return best[2], best[3]
+
+        base_hits = [
+            (i, i)
+            for i, c in enumerate(cards)
+            if word == _base(c)
+            or word in c["surface"]
+            or any(word == _base(p) for p in c["parts"])
+        ]
+        if base_hits:
+            return _pick(base_hits)
+        return None
 
     @staticmethod
     def _window(cards, lo, hi, particle=None):
@@ -1501,14 +1786,13 @@ class MyCishu(cishubase):
 
     # ---------------- renderers ----------------
     def _remember_tts(self, word, sentence, context_text, offset=None):
-        # guard self._tts_cache mutations under self._cache_lock (clear when > 128)
-        # store context_text under (word, sentence, offset) and (word, sentence, None) fallback
-        # update self._last_context_text and call self._set_audio_target(word, sentence, context_text, offset=offset)
-        if len(self._tts_cache) > 128:
-            self._tts_cache.clear()
+        with self._cache_lock:
+            if len(self._tts_cache) > 128:
+                self._tts_cache.clear()
+            self._tts_cache[(word, sentence, offset)] = context_text
+            self._tts_cache[(word, sentence, None)] = context_text
         self._last_context_text = context_text
-        self._tts_cache[(word, sentence)] = context_text
-        self._set_audio_target(word, sentence, context_text)
+        self._set_audio_target(word, sentence, context_text, offset=offset)
 
     def _render_particle(
         self, word, sentence, p, prev, nxt, after, cards, lo, hi, offset=None
@@ -1522,10 +1806,9 @@ class MyCishu(cishubase):
             else ""
         )
         tr = self._translate([context_text] if context_text else [])
-        # pass offset=offset into self._remember_tts and use self._wrap_open() for live config styling
-        self._remember_tts(word, sentence, context_text or p)
+        self._remember_tts(word, sentence, context_text or p, offset=offset)
 
-        out = [_wrap_open()]
+        out = [self._wrap_open()]
         if info:
             g, n, extra = info
             out.append(
@@ -1557,10 +1840,9 @@ class MyCishu(cishubase):
             [c["surface"], context_text] if context_text else [c["surface"]]
         )
         en = tr.get(c["surface"], "")
-        # pass offset=offset into self._remember_tts and use self._wrap_open() for live config styling
-        self._remember_tts(word, sentence, context_text or c["surface"])
+        self._remember_tts(word, sentence, context_text or c["surface"], offset=offset)
 
-        out = [_wrap_open()]
+        out = [self._wrap_open()]
         head_tok = _ruby_html(c["surface"], c.get("reading", ""))
         head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
         head += _verb_badge_html(_verb_class(c))
@@ -1591,10 +1873,9 @@ class MyCishu(cishubase):
             else ""
         )
         tr = self._translate([word, context_text] if context_text else [word])
-        # pass offset=offset into self._remember_tts and use self._wrap_open() for live config styling
-        self._remember_tts(word, sentence, context_text or word)
+        self._remember_tts(word, sentence, context_text or word, offset=offset)
 
-        out = [_wrap_open()]
+        out = [self._wrap_open()]
         en = tr.get(word, "")
 
         head_html = _ruby_align_cards(word, cards[lo : hi + 1])
@@ -1651,23 +1932,24 @@ class MyCishu(cishubase):
         if not word:
             return None
 
-        # unpack clause, clause_offset = self._clause_of(word, sentence, offset=offset)
-        # fetch cards = self._cards(clause) inside try/except (falling back to [])
-        # locate hit = self._locate(cards, word, offset=clause_offset, clause=clause) if cards else None
-        # if not hit: translate word, call self._remember_tts(word, sentence, word, offset=offset), and return self._wrap_open() fallback HTML
-        # forward offset=offset into _render_selection, _render_particle (both standalone and compound-part), and _render_word
         clause, clause_offset = self._clause_of(word, sentence, offset=offset)
         try:
             cards = self._cards(clause)
         except Exception:
             cards = []
-        hit = self._locate(cards, word, offset=clause_offset, clause=clause) if cards else None
+        hit = (
+            self._locate(cards, word, offset=clause_offset, clause=clause)
+            if cards
+            else None
+        )
 
         if not hit:
             en = self._translate([word]).get(word, "")
             self._remember_tts(word, sentence, word, offset=offset)
             return "{}<b>{}</b>{}</div>".format(
-                self._wrap_open(), html.escape(word), " → " + html.escape(en) if en else ""
+                self._wrap_open(),
+                html.escape(word),
+                " → " + html.escape(en) if en else "",
             )
 
         lo, hi = hit

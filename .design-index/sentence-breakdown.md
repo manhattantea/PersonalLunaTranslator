@@ -6,7 +6,7 @@ Map:
   - Window settings ("A" icon) -> sentencebreakdown.py :: SentenceBreakdownFontDialog
   - "Conjugations" window & settings -> conjugationwindow.py :: ConjugationWindow, ConjugationFontDialog
   - Dictionary viewer JS bridge -> showword.py :: WordViewer._js_open_conjugations
-  - Minimize-to-tray window tracking -> translatorUI.py :: _iter_sentence_breakdown_windows
+  - Minimize-to-tray & toolbar window tracking -> translatorUI.py :: _iter_sentence_breakdown_windows, _toggle_sentence_breakdown_windows
 - src/LunaTranslator/myutils/
   - Breakdown pipeline -> sentence_breakdown.py :: analyze_hooked_text, build_local_preview, build_local_token_cards, build_ichimoe_token_cards
   - Offline conjugator -> jp_conjugator.py :: conjugate, is_conjugatable
@@ -21,6 +21,7 @@ Active:
 - Selection & lookup: sentence-header tokens and vertical token cards have independent selections (no mirrored hover/selection highlighting), with only one selection active at a time; whole-card click → `searchwordW` with full sentence context; top-to-bottom drag across cards → `_sentence_searchwordW`; `Ctrl+C` / copy copies selected range.
 - Local offline pure-Python conjugator covers Godan, Ichidan, Suru, Kuru verbs, and i-adjectives with jpdb.io-style forms and English gloss templates.
 - Shared `"Conjugations"` window (`closeashidewindow`) opens via queued Qt signal (`_conjugate_signal`) from both `SentenceBreakdownWindow` and `"Ichimoe Sentence Context"` (`readingaid.py` via `WordViewer`), minimizes/restores with "Minimize To Tray", has a `"Furigana"` toggle (`conjugation_ruby`) for kanji-only ruby readings in the Conjugation column, and has its own `fa.font` Font & Table Settings dialog (font scales + Form/Conjugation/Meaning column widths).
+- Main toolbar `"Sentence Breakdown"` button left-click minimizes all active related windows together (`Sentence Breakdown`, `Look Up Word` + extra lookup windows, `Look Up Sentence`, `Conjugations`) and restores that snapshot on the next click (or opens `Sentence Breakdown` if none are minimized); right-click stays `show_and_refresh()`.
 
 Ruled Out:
 - Mirrored hover/selection highlighting between sentence-header tokens and vertical token cards — adds visual noise [USER]; re-open only if user asks for cross-highlight linking.

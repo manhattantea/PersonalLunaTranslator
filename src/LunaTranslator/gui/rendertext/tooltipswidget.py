@@ -199,7 +199,7 @@ class tooltipswidget(QMainWindow, dataget):
                 dict(
                     word=wordwhich("searchword_S"),
                     sentence=gobject.base.currenttext,
-                    # pass offset=word.offset so hover lookups disambiguate repeated words/particles
+                    offset=word.offset,
                     append=False,
                     fromhover=True,
                     show=result,

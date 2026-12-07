@@ -262,6 +262,7 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
     def close(self):
         self.hide()
         self.lastword = None
+        self.lastoffset = None
 
     @property
     def gripSize(self):
@@ -381,17 +382,17 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
             show=object.get("show", False),
             force=object.get("force", False),
             checklangs=object.get("checklangs", False),
-            # pass offset=object.get("offset", None) so repeated tokens in the same sentence trigger distinct lookups
+            offset=object.get("offset", None),
         )
 
     def Leave(self):
         self.__f.stop()
         self.lastword = None
-        # reset self.lastoffset = None alongside self.lastword
+        self.lastoffset = None
 
     def setupUi(self):
         self.lastword = None
-        # initialize self.lastoffset = None for repeated-token hover deduplication
+        self.lastoffset = None
         self.setMouseTracking(True)
 
         self.setMinimumHeight(300)
@@ -436,7 +437,7 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
                 self.view.save_sentence,
                 False,
                 self.view.readyData,
-                # forward offset=self.view.currOffset when promoting hover popup to main dictionary window
+                offset=self.view.currOffset,
             ),
             (
                 gobject.base.searchwordW.ankiconnect.click()
@@ -494,7 +495,7 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
 
     def closeEvent(self, event):
         self.lastword = None
-        # reset self.lastoffset = None when tooltip closes
+        self.lastoffset = None
         return super().closeEvent(event)
 
     def searchword(
@@ -516,16 +517,26 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
             # 可能还开着且正显示同一个词——此时同词 hover 再来（阅读中
             # 鼠标晃出去又回来）会触发完整重查，整页刷新丢滚动位置。
             # 窗口可见且正在显示该词时只追踪不重查；隐藏时才完整重查。
-            # compare both word and offset (word == self.lastword and offset == self.lastoffset, or visible and matching currWord/currOffset) so hovering a second occurrence re-queries
-            if word == self.lastword or (
-                not append and self.isVisible() and word == self.view.currWord
+            if (word == self.lastword and offset == self.lastoffset) or (
+                not append
+                and self.isVisible()
+                and word == self.view.currWord
+                and offset == self.view.currOffset
             ):
                 return self.moveresult_1()
             self.lastword = word
-            # store self.lastoffset = offset
+            self.lastoffset = offset
             if not show:
-                # include offset as 8th element of self.__savestatus (preserve checklangs too) so deferred keypress trigger keeps token offset
-                self.__savestatus = word, sentence, append, fromhover, True, True
+                self.__savestatus = (
+                    word,
+                    sentence,
+                    append,
+                    fromhover,
+                    True,
+                    True,
+                    checklangs,
+                    offset,
+                )
                 self.__f.start()
                 return
         self.savepos = QCursor.pos()
@@ -533,11 +544,12 @@ class WordViewTooltip(resizableframeless, DraggableQWidget):
             gobject.base.read_text(word)
         if append:
             word = self.view.currWord + word
-            # clear offset = None when appending to a previous word since span no longer maps to a single token
+            offset = None
         unuse = globalconfig[("ignoredict_S_click", "ignoredict_S_hover")[fromhover]]
         self.wordlabel.setText(word)
-        # forward offset=offset to self.view.searchword
-        self.view.searchword(word, sentence, unuse=unuse, checklangs=checklangs)
+        self.view.searchword(
+            word, sentence, unuse=unuse, checklangs=checklangs, offset=offset
+        )
 
     def showresult(self):
         size = globalconfig.get("WordViewTooltip2")
