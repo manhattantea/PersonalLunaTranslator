@@ -1259,9 +1259,13 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
             "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
-            # pass empty sentence context on top-sentence token clicks and drags so Ichimoe Sentence Context
-            # looks up the exact selected token or token range instead of expanding to an enclosing compound card
-            # call sbLookup with _sbCombined, empty sentence '', singleProto when lo equals hi else '', and 'token' when lo equals hi else 'phrase'
+            # single-token selection (lo equals hi, "Look Up Word") passes empty sentence '' so Ichimoe Sentence Context
+            # looks up the specific token instead of expanding to an enclosing compound card
+            # multi-token drag (lo < hi, "Look Up Sentence") keeps full sentence context from .sb-sentence[data-sidx] when sc starts with 's-'
+            # initialize sent to ''
+            # if lo is less than hi and sc starts with 's-'
+            # query .sb-sentence[data-sidx="<sc.slice(2)>"] and set sent to its dataset.sentence if present
+            # call sbLookup with _sbCombined, sent, singleProto when lo equals hi else '', and 'token' when lo equals hi else 'phrase'
             "}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
