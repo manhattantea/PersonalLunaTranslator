@@ -166,6 +166,11 @@ class _base:
 
 
 class mecab(_base):
+    def __init__(self, *args) -> None:
+        # create a dedicated lock to serialize NativeUtils.mecab.parse across threads
+        # call base initializer so MeCab initializes normally
+        super().__init__(*args)
+
     @property
     def config(self):
         return globalconfig["hirasetting"]["mecab"]["args"]
@@ -194,6 +199,7 @@ class mecab(_base):
     def parse(self, text):
         start = 0
         result: "list[WordSegResult]" = []
+        # serialize self.kks.parse(text) under self._parse_lock because C++ mecab_parse releases its mutex before traversing nodes
         for node, fields in self.kks.parse(text):
             kana = ""
             origorig = ""

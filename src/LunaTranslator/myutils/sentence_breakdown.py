@@ -112,6 +112,8 @@ class PhraseBlock:
 class TokenCard:
     surface: str
     reading: str = ""
+    surface_reading: str = ""
+    ambiguous_reading: bool = False
     ruby_html: str = ""
     prototype: str = ""
     pos_kind: str = "other"  # verb | noun | adj | adv | particle | other
@@ -706,6 +708,7 @@ def build_local_token_cards(tokens: List[WordSegResult]) -> List[TokenCard]:
             TokenCard(
                 surface=surface,
                 reading=reading,
+                surface_reading="".join(t.kana or t.word for t in g_toks),
                 ruby_html=make_ruby_html(g_toks),
                 prototype=prototype,
                 pos_kind=pos_kind,
@@ -793,8 +796,30 @@ def _format_form_chain(c: dict, proto: str, conj_text_fn, base_fn) -> str:
     return ""
 
 
+def _sync_sentence_tokens_with_cards(
+    sentence: str,
+    tokens: List[WordSegResult],
+    token_cards: List[TokenCard],
+) -> List[WordSegResult]:
+    # return tokens unchanged if sentence, tokens, or token_cards is empty
+    # align tokens sequentially to character spans (start, end) across sentence
+    # align token_cards sequentially to character spans across sentence using card.surface
+    # build map of exact (start, end) span -> card.surface_reading for cards with non-empty surface_reading
+    # iterate over tokens and clone any kanji-bearing token whose exact span matches a card with a different hiragana reading
+    for tok in tokens:
+        # if token contains kanji and its exact span exists in the card reading map
+            # compare token.kana normalized to hiragana against card surface_reading normalized to hiragana
+            # if they differ, clone WordSegResult with kana set to card surface_reading so top sentence and card never disagree
+        # otherwise keep original token
+    # return updated token list
+    pass
+
+
 def build_ichimoe_token_cards(
-    subclauses: List[str], cishu_internal, mecab_tokens: List[WordSegResult]
+    subclauses: List[str],
+    cishu_internal,
+    mecab_tokens: List[WordSegResult],
+    sentence: str = "",
 ) -> List[TokenCard]:
     if not hasattr(cishu_internal, "_cards"):
         fallback = build_local_token_cards(mecab_tokens)
@@ -812,6 +837,8 @@ def build_ichimoe_token_cards(
     ruby_html_fn = getattr(mod, "_ruby_html", None)
     split_head_fn = getattr(mod, "_split_head", None)
     conj_lemma_reading_fn = getattr(mod, "_conj_lemma_reading", None)
+    # look up _reconcile_cards_with_mecab on the cishu module so full-sentence MeCab tokens can disambiguate homographs
+    # align full-sentence mecab_tokens to each subclause via _align_tokens_to_spans(sentence or "".join(subclauses), subclauses, mecab_tokens)
 
     token_cards: List[TokenCard] = []
     for sub_text in subclauses:
@@ -824,6 +851,8 @@ def build_ichimoe_token_cards(
 
         if not cards:
             continue
+
+        # reconcile ichi.moe homograph alternatives in cards against this subclause's full-sentence MeCab tokens when reconcile_fn is callable
 
         merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
         for c in merged_cards:
@@ -892,6 +921,7 @@ def build_ichimoe_token_cards(
                 TokenCard(
                     surface=surface,
                     reading=lemma_reading or surf_reading,
+                    # store surf_reading in surface_reading and bool(c.get("has_alt_readings", False)) in ambiguous_reading for card TTS and top-sentence sync
                     ruby_html=ruby,
                     prototype=proto,
                     pos_kind=pos_kind,
@@ -1005,8 +1035,10 @@ def analyze_hooked_text(
 
         if token_mode:
             breakdowns[s_idx].token_cards = build_ichimoe_token_cards(
-                subclauses, internal, sentence_tokens[s_idx]
+                subclauses, internal, sentence_tokens[s_idx], sentence=sentence
             )
+            # align top-sentence tokens with resolved token_cards via _sync_sentence_tokens_with_cards so top sentence and cards never show conflicting furigana
+            # update breakdowns[s_idx].tokens and regenerate breakdowns[s_idx].ruby_html via make_ruby_html
             if on_progress is not None and not cancel_event.is_set():
                 on_progress(_snapshot(breakdowns), "progress")
             continue

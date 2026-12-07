@@ -852,6 +852,46 @@ def _parse_entry(dd):
     return e
 
 
+def _select_best_alt(pairs, preferred_reading=None):
+    # normalize preferred_reading to hiragana and strip surrounding whitespace
+    # count distinct non-empty hiragana readings across pairs to flag homographs (has_alt_readings)
+    # define promotable check: has compound parts, or has conjugations that are not solely Volitional
+    # if preferred_reading is non-empty and pairs has more than one alternative
+        # collect alternatives whose hiragana reading equals preferred_reading
+        # if any alternatives match
+            # pick the first promotable matching alternative, otherwise the first matching alternative
+            # shallow-copy the chosen entry and attach alts=pairs and has_alt_readings
+            # if chosen entry has compound parts, backfill missing senses and base from parts as before
+            # return chosen entry immediately without merging glosses from unrelated pairs[0] reading
+    # fall back to existing selection: first promotable entry in pairs, otherwise pairs[0]
+    # shallow-copy chosen entry, merge up to one non-duplicate gloss from pairs[0] when promoted
+    # if chosen entry has compound parts, backfill missing senses and base from parts
+    # attach alts=pairs and has_alt_readings, then return chosen entry
+    pass
+
+
+def _reconcile_cards_with_mecab(clause, cards, mecab_tokens=None):
+    # return cards unchanged if clause is empty or cards is empty
+    # return cards unchanged if no card has has_alt_readings and more than one entry in alts
+    # if mecab_tokens is None
+        # lazily import gobject and fetch gobject.base.mecab_ safely
+        # if mecab_ is missing or safeparse(clause) raises, return cards unchanged
+    # build character spans (start, end, token) across clause from mecab_tokens using sequential search
+    # walk cards sequentially across clause to align each card's surface to [card_start, card_end)
+    for card in cards:
+        # advance cursor to card.surface in clause; if not found, keep card as-is
+        # if card does not have multiple distinct readings in alts, keep card as-is
+        # collect mecab tokens overlapping [card_start, card_end)
+        # verify matched mecab tokens cover the exact span [card_start, card_end) without partial overhang
+        # build contextual hiragana reading by joining each matched token's kana (falling back to word) and calling _to_hira
+        # if contextual hiragana reading matches an entry in card.alts
+            # rebuild card via _select_best_alt(card.alts, preferred_reading=contextual_reading)
+            # preserve original card.part index on the replaced card
+        # otherwise keep original card unchanged
+    # return the reconciled card list
+    pass
+
+
 def _parse_cards(page):
     root = _parse_html(page)
     cards = []
@@ -875,33 +915,8 @@ def _parse_cards(page):
             if not pairs:
                 continue
 
-            # Prefer a conjugated/compound reading when alternative #1 is a bare homograph noun
-            # (e.g. 落ち: 1. 落ち [n] vs 2. 落ち [Continuative of 落ちる]), but never let a Volitional
-            # homograph override a primary noun (e.g. 向こう: 1. 向こう [n] vs 2. 向こう [Volitional of 向く]).
-            def _is_promotable(p):
-                if p["parts"]:
-                    return True
-                ctypes = [prop[0] for alts in p["conj"] for prop in alts]
-                return bool(ctypes) and not all(
-                    t.startswith("Volitional") for t in ctypes
-                )
-
-            c = next((p for p in pairs if _is_promotable(p)), pairs[0])
-            if c is not pairs[0] and pairs[0]["senses"]:
-                seen = {s["gloss"] for s in c["senses"]}
-                c["senses"] = c["senses"] + [
-                    s for s in pairs[0]["senses"][:1] if s["gloss"] not in seen
-                ]
-            if c["parts"]:
-                first = c["parts"][0]
-                if not c["senses"]:
-                    c["senses"] = next(
-                        (p["senses"] for p in c["parts"] if p["senses"]), []
-                    )
-                if not c["base"]:
-                    c["base"] = first["base"] or first["surface"]
-            c["part"] = part_idx
-            cards.append(c)
+            # select default card entry via _select_best_alt(pairs) so alts and has_alt_readings are preserved for contextual disambiguation
+            # set c["part"] = part_idx and append c to cards
     return cards
 
 
@@ -1339,6 +1354,8 @@ class MyCishu(cishubase):
                 timeout=5,
             ).text
             cards = _parse_cards(page)
+            # disambiguate homograph readings (e.g. 他: た vs ほか) against UniDic-MeCab context before caching
+            # call _reconcile_cards_with_mecab(clause, cards) and assign the result to cards
             with self._cache_lock:
                 if len(self._clause_cache) > 32:
                     self._clause_cache.clear()
