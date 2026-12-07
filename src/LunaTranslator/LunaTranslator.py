@@ -703,6 +703,7 @@ class BASEOBJECT(QObject):
                 self.transhis.getnewsentencesignal.emit(text)
                 if hasattr(self, "sentencebreakdown"):
                     self.sentencebreakdown.getnewsentencesignal.emit(text)
+                # trigger background readingaid clause prefetch via self._prefetch_readingaid(text)
             self.maybesetedittext(text)
             return
 
@@ -739,6 +740,7 @@ class BASEOBJECT(QObject):
             self.transhis.getnewsentencesignal.emit(text)
             if hasattr(self, "sentencebreakdown"):
                 self.sentencebreakdown.getnewsentencesignal.emit(text)
+            # trigger background readingaid clause prefetch via self._prefetch_readingaid(text)
             try:
                 self.textsource.sqlqueueput((text, origin))
             except:
@@ -1514,6 +1516,17 @@ class BASEOBJECT(QObject):
             link = dynamiclink("", docs=True)
         os.startfile(link)
 
+    def _prefetch_readingaid(self, text: str):
+        # if text is empty or whitespace-only
+            # return early
+        # look up cishu = self.cishus.get("readingaid") if hasattr(self, "cishus") else None
+        # if cishu is None or lacks a callable prefetch attribute
+            # return early
+        # skip when source language is explicit and not supported by readingaid (e.g. non-Japanese games)
+        # if not cishu.is_src_auto and cishu.support_langs and cishu.srclang_1.code not in cishu.support_langs
+            # return early
+        # invoke cishu.prefetch(text) inside a try/except guard so prefetch errors never disrupt textgetmethod_1
+
     @threader
     def clickwordcallback(self, wordd: dict, which: str):
         if isinstance(wordd, WordSegResult):
@@ -1537,6 +1550,7 @@ class BASEOBJECT(QObject):
                     dict(
                         word=word1,
                         sentence=sentence,
+                        # pass offset=word.offset so main dictionary lookup disambiguates repeated tokens
                         append=append,
                         checklangs=True,
                     )
@@ -1550,6 +1564,7 @@ class BASEOBJECT(QObject):
                     dict(
                         word=word1,
                         sentence=sentence,
+                        # pass offset=word.offset so hover/click tooltip lookup disambiguates repeated tokens
                         append=append,
                         fromhover=which == "hover",
                         checklangs=True,

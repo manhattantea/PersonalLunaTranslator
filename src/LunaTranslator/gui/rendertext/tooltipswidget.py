@@ -199,6 +199,7 @@ class tooltipswidget(QMainWindow, dataget):
                 dict(
                     word=wordwhich("searchword_S"),
                     sentence=gobject.base.currenttext,
+                    # pass offset=word.offset so hover lookups disambiguate repeated words/particles
                     append=False,
                     fromhover=True,
                     show=result,
@@ -209,7 +210,6 @@ class tooltipswidget(QMainWindow, dataget):
         if gobject.base.WordViewTooltip.isVisible():
             return
         if globalconfig.get("word_hover_show_word_info", False):
-
             try:
                 if not tooltipswidget.tooltipwindow:
                     tooltipswidget.tooltipwindow = tooltipswidget(

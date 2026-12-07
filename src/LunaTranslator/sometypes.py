@@ -8,7 +8,6 @@ class TranslateResult:
 
 
 class TranslateError:
-
     def __init__(self, id=None, message=None):
         self.id = id
         self.message = message
@@ -30,7 +29,8 @@ class WordSegResult:
         info=None,
         isshit=False,
         specialinfo=None,
-        **_
+        offset: int = None,
+        **_,
     ):
         self.donthighlight = donthighlight
         self.word = word
@@ -42,6 +42,8 @@ class WordSegResult:
         self.info = info
         self.specialinfo = specialinfo
         self.isshit = isshit
+        # store optional 0-based character offset in the source sentence for repeated-token disambiguation
+        # assign offset to self.offset (None when unknown or synthetic)
 
     @property
     def prototype(self):
@@ -61,6 +63,7 @@ class WordSegResult:
             isshit=self.isshit,
             specialinfo=self.specialinfo,
             donthighlight=self.donthighlight,
+            # include offset=self.offset so webview JS serialization and WordSegResultX.fromW preserve token position
         )
 
     def __str__(self):
@@ -81,4 +84,5 @@ class WordSegResult:
             isshit=d.get("isshit", False),
             specialinfo=d.get("specialinfo"),
             donthighlight=d.get("donthighlight"),
+            # restore offset=d.get("offset") when deserializing hovered or clicked tokens from dict/JS
         )

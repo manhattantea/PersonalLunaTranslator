@@ -1247,7 +1247,41 @@
 		"readingaid": {
 			"use": true,
 			"name": "Ichimoe Sentence Context",
-			"langs": ["ja"]
+			"langs": ["ja"],
+			"args": {
+				"font_size": 14,
+				"line_height": 1.5,
+				"show_font_buttons": true,
+				"audio_plays_context": false,
+				"prefetch_sentence": true
+			},
+			"argstype": {
+				"font_size": {
+					"type": "intspin",
+					"name": "Font Size (px)",
+					"min": 10,
+					"max": 28
+				},
+				"line_height": {
+					"type": "spin",
+					"name": "Line Height",
+					"min": 1.0,
+					"max": 2.5,
+					"step": 0.1
+				},
+				"show_font_buttons": {
+					"type": "switch",
+					"name": "Show A-/A+ Font Buttons"
+				},
+				"audio_plays_context": {
+					"type": "switch",
+					"name": "TTS Reads Context Phrase"
+				},
+				"prefetch_sentence": {
+					"type": "switch",
+					"name": "Prefetch Active Sentence"
+				}
+			}
 		},
 		"selfbuild": {
 			"use": false,

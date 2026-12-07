@@ -1660,6 +1660,10 @@ class WordViewer(QWidget):
     def currWord(self):
         return self.__curr_word
 
+    @property
+    def currOffset(self):
+        # return self.__curr_offset so callers can tell repeated occurrences apart
+
     def searchword(
         self,
         word: str,
@@ -1667,9 +1671,11 @@ class WordViewer(QWidget):
         readydata: dict = None,
         unuse=None,
         checklangs=False,
+        offset=None,
     ):
         word = word.strip()
         self.__curr_word = word
+        # store self.__curr_offset = offset
         self.save_sentence = sentence
         current = uuid.uuid4()
         self.reset(current, unuse=unuse)
@@ -1709,6 +1715,7 @@ class WordViewer(QWidget):
                 word,
                 sentence,
                 on_chunk=functools.partial(self.__stream_chunk.emit, current, k),
+                # pass offset=offset so offset-aware dictionaries (readingaid) match the hovered occurrence
             )
 
     @tryprint
@@ -2028,6 +2035,7 @@ class WordViewer(QWidget):
         )
         self._user_picked_this_search = False
         self.__curr_word = ""
+        # initialize self.__curr_offset = None
         self.save_sentence = None
         self.__firstresult = None
         tablayout = QVBoxLayout(self)
@@ -2412,6 +2420,7 @@ class searchwordW(closeashidewindow):
             append=d.get("append", False),
             readydata=d.get("readydata", None),
             checklangs=d.get("checklangs", False),
+            # forward offset=d.get("offset", None) into _click_word_search_function
         )
 
     @threader
@@ -2798,7 +2807,13 @@ class searchwordW(closeashidewindow):
             self.ankiwindow.hide()
 
     def _click_word_search_function(
-        self, word: str, sentence=None, append=False, readydata=None, checklangs=False
+        self,
+        word: str,
+        sentence=None,
+        append=False,
+        readydata=None,
+        checklangs=False,
+        offset=None,
     ):
         was_hidden = (not self.isVisible()) or self.isMinimized()
         if was_hidden:
@@ -2808,6 +2823,7 @@ class searchwordW(closeashidewindow):
         word = word.strip()
         if append:
             word = self.searchtext.text() + word
+            # clear offset = None when appending to previous text
         self.search_function(
             word,
             sentence,
@@ -2815,6 +2831,7 @@ class searchwordW(closeashidewindow):
             readydata=readydata,
             checklangs=checklangs,
             focus=was_hidden,
+            # pass offset=offset into search_function
         )
 
     def search_function(
@@ -2826,6 +2843,7 @@ class searchwordW(closeashidewindow):
         isfromhist=False,
         checklangs=False,
         focus=True,
+        offset=None,
     ):
         self.searchtext.setText(word)
         if focus:
@@ -2837,6 +2855,7 @@ class searchwordW(closeashidewindow):
             readydata,
             isfromhist=isfromhist,
             checklangs=checklangs,
+            # pass offset=offset into search
         )
         self.ankiwindow.example.setPlainText(
             sentence if sentence else gobject.base.currenttext
@@ -2882,6 +2901,7 @@ class searchwordW(closeashidewindow):
         readydata=None,
         isfromhist=False,
         checklangs=False,
+        offset=None,
     ):
         word = word.strip()
         if not word:
@@ -2896,4 +2916,5 @@ class searchwordW(closeashidewindow):
             readydata=readydata,
             unuse=self._disabled_dicts() or None,
             checklangs=checklangs,
+            # pass offset=offset into wordviewer.searchword
         )
