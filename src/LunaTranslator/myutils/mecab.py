@@ -167,8 +167,7 @@ class _base:
 
 class mecab(_base):
     def __init__(self, *args) -> None:
-        # create a dedicated lock to serialize NativeUtils.mecab.parse across threads
-        # call base initializer so MeCab initializes normally
+        self._parse_lock = threading.Lock()
         super().__init__(*args)
 
     @property
@@ -199,8 +198,10 @@ class mecab(_base):
     def parse(self, text):
         start = 0
         result: "list[WordSegResult]" = []
-        # serialize self.kks.parse(text) under self._parse_lock because C++ mecab_parse releases its mutex before traversing nodes
-        for node, fields in self.kks.parse(text):
+        # Serialize C++ mecab_parse across threads because it releases its internal lock before traversing nodes
+        with self._parse_lock:
+            nodes = self.kks.parse(text)
+        for node, fields in nodes:
             kana = ""
             origorig = ""
             pos1 = fields[0]

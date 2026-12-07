@@ -219,7 +219,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._conjugate_signal.connect(
             self._open_conjugation_window, Qt.ConnectionType.QueuedConnection
         )
-        # connect _copy_signal via QueuedConnection to _do_copy so clipboard writes stay off WebView2's COM callback stack
+        # Keep clipboard writes off WebView2's COM callback stack
+        self._copy_signal.connect(self._do_copy, Qt.ConnectionType.QueuedConnection)
 
     def _ensure_loaded(self):
         if self._loaded:
@@ -295,7 +296,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         self.webview.bind("luna_sb_lookup", self._js_lookup)
         self.webview.bind("luna_sb_copy", self._js_copy)
         self.webview.bind("luna_sb_conjugate", self._js_conjugate)
-        # bind luna_sb_selection to _js_selection and wire self.webview.on_menu to _on_webview_menu for right-click Copy on highlighted ranges
+        self.webview.bind("luna_sb_selection", self._js_selection)
+        self.webview.on_menu = self._on_webview_menu
 
         root_layout.addWidget(topbar)
         root_layout.addWidget(self.webview, 1)
@@ -308,29 +310,37 @@ class SentenceBreakdownWindow(closeashidewindow):
             gobject.base.read_text(text)
 
     def _js_copy(self, text: str):
-        # ignore empty text; emit _copy_signal(text) so clipboard writes run asynchronously on the Qt main loop
-        pass
+        if text:
+            self._copy_signal.emit(text)
 
     def _do_copy(self, text: str):
-        # ignore empty text
-        # write text via NativeUtils.ClipBoard.setText(text) so Win32 clipboard retries safely across WebView2
-        # if NativeUtils.ClipBoard.setText raises, fall back to QApplication.clipboard().setText(text)
-        pass
+        if not text:
+            return
+        try:
+            NativeUtils.ClipBoard.setText(text)
+        except Exception:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(text)
 
     def _js_selection(self, text: str):
-        # store latest custom-highlighted range text in self._selected_range_text (or empty string when cleared)
-        pass
+        self._selected_range_text = text or ""
 
     def _on_webview_menu(self, selectedtext: str):
-        # when native selectedtext is empty and self._selected_range_text is non-empty
-        # return a MenuItem labeled "Copy" that calls self._do_copy with self._selected_range_text
-        # otherwise return empty list so WebView2's native menu handles standard text selections
-        pass
+        if not selectedtext and self._selected_range_text:
+            return [
+                MenuItem(
+                    text="Copy",
+                    clicked=functools.partial(self._do_copy, self._selected_range_text),
+                )
+            ]
+        return []
 
     def keyPressEvent(self, event):
-        # if event matches QKeySequence.StandardKey.Copy and self._selected_range_text is non-empty
-        # call self._do_copy(self._selected_range_text), accept event, and return
-        # otherwise delegate to super().keyPressEvent(event)
+        if event.matches(QKeySequence.StandardKey.Copy) and self._selected_range_text:
+            self._do_copy(self._selected_range_text)
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def _get_sentence_searchword_window(self):
@@ -590,7 +600,7 @@ class SentenceBreakdownWindow(closeashidewindow):
     def _safe_set_html(self, doc_html: str):
         if self.webview is None:
             return
-        # reset self._selected_range_text to empty string because reloading HTML clears active highlights
+        self._selected_range_text = ""
         # WebView2 setHtml pumps the native message loop (WaitForLoad); coalesce nested calls
         if self._render_busy:
             self._pending_html = doc_html
@@ -725,8 +735,17 @@ class SentenceBreakdownWindow(closeashidewindow):
             surf_attr = html.escape(tc.surface, quote=True)
             proto_attr = html.escape(tc.prototype or "", quote=True)
             surf_disp = tc.ruby_html or html.escape(tc.surface)
-            # choose card TTS text: when tc.ambiguous_reading is true, tc.surface_reading is non-empty, and _contains_kanji(tc.surface), pass tc.surface_reading so isolated TTS matches the card's contextual reading; otherwise keep tc.surface for kanji pitch accent
-            speak_attr = surf_attr
+            # Speak contextual reading for isolated homograph kanji cards; keep kanji otherwise for natural pitch accent
+            speak_text = (
+                tc.surface_reading
+                if (
+                    tc.ambiguous_reading
+                    and tc.surface_reading
+                    and _contains_kanji(tc.surface)
+                )
+                else tc.surface
+            )
+            speak_attr = html.escape(speak_text, quote=True)
 
             pos_html = (
                 '<span class="sb-pos-pill">{}</span>'.format(html.escape(tc.pos_label))
@@ -1068,8 +1087,13 @@ class SentenceBreakdownWindow(closeashidewindow):
             '</style></head><body tabindex="-1">'
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
-            # add _sbSyncSelectionToHost(t) calling window.LUNAJSObject.luna_sb_selection / window.luna_sb_selection
-            # add _sbClearNativeSelAndFocus() to clear stale window.getSelection() ranges and call window.focus() + document.body.focus({preventScroll:true}) so ev.preventDefault() on mousedown never blocks keyboard focus or Ctrl+C
+            "function _sbSyncSelectionToHost(t){"
+            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_selection)window.LUNAJSObject.luna_sb_selection(t||'');"
+            "else if(window.luna_sb_selection)window.luna_sb_selection(t||'');}"
+            "function _sbClearNativeSelAndFocus(){"
+            "try{var s=window.getSelection&&window.getSelection();if(s&&s.rangeCount)s.removeAllRanges();}catch(e){}"
+            "try{window.focus();}catch(e){}"
+            "try{if(document.body&&document.body.focus)document.body.focus({preventScroll:true});}catch(e){}}"
             "function sbSpeak(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_speak)window.LUNAJSObject.luna_sb_speak(t);"
             "else if(window.luna_sb_speak)window.luna_sb_speak(t);}"
@@ -1163,8 +1187,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "el.classList.remove('sb-range-selected','sb-range-edge');});"
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
             "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
-            "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCardSel=null;_sbCardDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
-            # in sbRangeClear, also call _sbSyncSelectionToHost('') so Python clears _selected_range_text
+            "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCardSel=null;_sbCardDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();_sbSyncSelectionToHost('');}"
             "function sbCopyText(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
             "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
@@ -1200,7 +1223,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
-            # call _sbClearNativeSelAndFocus() and _sbSyncSelectionToHost(_sbCombined) after setting _sbCombined in _sbCommitCardSelection
+            "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
             "var wrap=document.querySelector('.sb-tcards[data-sidx=\"'+sIdx+'\"]');"
             "var sent=(wrap&&wrap.dataset.sentence)?wrap.dataset.sentence:'';"
             "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
@@ -1212,7 +1235,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-conj-btn,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearNativeSelAndFocus() on mousedown so card highlights focus WebView2 and drop stale DOM selections
+            "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
             "if(_sbCardSel&&_sbCardSel.sIdx===sIdx&&_sbCardSel.lo<_sbCardSel.hi&&(cIdx===_sbCardSel.lo||cIdx===_sbCardSel.hi)){"
@@ -1235,7 +1258,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
-            # call _sbClearNativeSelAndFocus() and _sbSyncSelectionToHost(_sbCombined) after setting _sbCombined in _sbCommitTokSelection
+            "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
             "var sent='';"
             "if(sc.indexOf('s-')===0){"
             "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sc.slice(2)+'\"]');"
@@ -1249,7 +1272,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbTokRangeDown(ev,sc,tIdx){"
             "if(ev.button!==0)return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearNativeSelAndFocus() on mousedown so top-sentence token highlights focus WebView2 and drop stale DOM selections
+            "_sbClearNativeSelAndFocus();"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
             "_sbTokDrag={sc:sc,anchor:opp,end:tIdx,startEnd:tIdx,moved:false,isResize:true};return;}"
@@ -1268,7 +1291,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "_sbBlocks(sIdx).forEach(function(el){var i=parseInt(el.dataset.bidx,10);"
             "if(i>=lo&&i<=hi)parts.push(el.dataset.text||'');});"
             "_sbCombined=parts.join('');"
-            # call _sbClearNativeSelAndFocus() and _sbSyncSelectionToHost(_sbCombined) after setting _sbCombined in _sbCommitBlockSelection
+            "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
             "sbLookup(_sbCombined,'','','phrase');}"
             "function sbBlockRangeEnter(sIdx,bIdx){if(!_sbBlockDrag||_sbBlockDrag.sIdx!==sIdx)return;"
             "if(bIdx!==_sbBlockDrag.end){_sbBlockDrag.moved=true;_sbBlockDrag.end=bIdx;"
@@ -1278,7 +1301,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearNativeSelAndFocus() on mousedown so block highlights focus WebView2 and drop stale DOM selections
+            "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
             "if(_sbBlockSel&&_sbBlockSel.sIdx===sIdx&&_sbBlockSel.lo<_sbBlockSel.hi&&(bIdx===_sbBlockSel.lo||bIdx===_sbBlockSel.hi)){"
@@ -1330,10 +1353,13 @@ class SentenceBreakdownWindow(closeashidewindow):
             "window.addEventListener('blur',_sbFinishDrag);"
             "document.addEventListener('keydown',function(e){"
             "if(e.key==='Escape'){sbRangeClear();}"
-            # match Ctrl/Meta + C using e.code==='KeyC' in addition to e.key==='c'/'C' so Japanese IME and non-Latin layouts work
-            "else if((e.ctrlKey||e.metaKey)&&(e.key==='c'||e.key==='C')){"
+            "else if((e.ctrlKey||e.metaKey)&&(e.code==='KeyC'||e.key==='c'||e.key==='C')){"
             "var sel=window.getSelection?window.getSelection().toString().trim():'';"
             "if(!sel&&_sbCombined){e.preventDefault();sbCopyText(_sbCombined);}}});"
-            # add document.addEventListener('copy', ...) handler: if native selection is empty and _sbCombined is non-empty, preventDefault, write _sbCombined into e.clipboardData('text/plain') if available, and call sbCopyText(_sbCombined)
+            "document.addEventListener('copy',function(e){"
+            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
+            "if(!sel&&_sbCombined){e.preventDefault();"
+            "if(e.clipboardData&&e.clipboardData.setData){try{e.clipboardData.setData('text/plain',_sbCombined);}catch(err){}}"
+            "sbCopyText(_sbCombined);}});"
             "</script></body></html>"
         )
