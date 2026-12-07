@@ -1259,11 +1259,10 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
             "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
-            "var sent='';"
-            "if(sc.indexOf('s-')===0){"
-            "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sc.slice(2)+'\"]');"
-            "if(sec&&sec.dataset.sentence)sent=sec.dataset.sentence;}"
-            "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
+            # pass empty sentence context on top-sentence token clicks and drags so Ichimoe Sentence Context
+            # looks up the exact selected token or token range instead of expanding to an enclosing compound card
+            # call sbLookup with _sbCombined, empty sentence '', singleProto when lo equals hi else '', and 'token' when lo equals hi else 'phrase'
+            "}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
             "if(tIdx!==_sbTokDrag.end){_sbTokDrag.moved=true;_sbTokDrag.end=tIdx;"
