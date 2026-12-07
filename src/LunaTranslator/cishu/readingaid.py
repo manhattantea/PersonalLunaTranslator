@@ -16,6 +16,7 @@ import threading
 import unicodedata
 from urllib.parse import quote
 from cishu.cishubase import cishubase
+from myutils import jp_conjugator
 
 
 # --------------------------------------------------------------------------- #
@@ -165,17 +166,115 @@ def _verb_class(c):
     if not c or _is_particle(c):
         return ""
     tags = _tags(c)
-    if not any(t.startswith("v") for t in tags) and c.get("parts"):
-        tags = _tags(c["parts"][0])
+    parts = c.get("parts") or []
+    if not any(t.startswith("v") for t in tags) and parts:
+        tags = _tags(parts[0])
     if any(t.startswith("v1") for t in tags):
         return "Ichidan"
     if any(t.startswith("v5") for t in tags):
         return "Godan"
     if "vk" in tags:
         return "Kuru verb"
-    if "vs-i" in tags or "vs-s" in tags or ("vs" in tags and c.get("conj")):
+    if (
+        "vs-i" in tags
+        or "vs-s" in tags
+        or (
+            "vs" in tags
+            and (
+                c.get("conj")
+                or any(
+                    _base(p) in ("する", "為る")
+                    or p.get("conj")
+                    or (_tags(p) & {"vs-i", "vs-s"})
+                    for p in parts
+                )
+            )
+        )
+    ):
         return "Suru verb"
     return ""
+
+
+def _conj_lemma_reading(c, wcls):
+    parts = c.get("parts") or []
+    if wcls == "Suru verb" and parts:
+        p0 = parts[0]
+        stem = _base(p0) or p0.get("surface", "")
+        stem_rd = (
+            _split_head(p0["base"]).get("reading", "")
+            if p0.get("base")
+            else p0.get("reading", "")
+        )
+        lemma = stem if stem.endswith("する") else (stem + "する")
+        reading = (
+            (stem_rd if stem_rd.endswith("する") else (stem_rd + "する"))
+            if stem_rd
+            else ""
+        )
+        return lemma, reading
+
+    if not c.get("base") and parts:
+        p0 = parts[0]
+        lemma = _base(p0) or p0.get("surface", "")
+        reading = (
+            _split_head(p0["base"]).get("reading", "")
+            if p0.get("base")
+            else p0.get("reading", "")
+        )
+        return lemma, reading
+
+    lemma = _base(c) or c.get("surface", "")
+    reading = (
+        _split_head(c["base"]).get("reading", "")
+        if c.get("base")
+        else c.get("reading", "")
+    )
+    if wcls == "Suru verb" and lemma and not lemma.endswith("する"):
+        lemma += "する"
+        if reading and not reading.endswith("する"):
+            reading += "する"
+    return lemma, reading
+
+
+def _conj_button_html(c):
+    if not c:
+        return ""
+    wcls = _verb_class(c)
+    if not wcls:
+        tags = _tags(c)
+        if "adj-i" in tags or "adj-ix" in tags:
+            wcls = "i-adj"
+    if not jp_conjugator.is_conjugatable(wcls):
+        return ""
+
+    lemma, reading = _conj_lemma_reading(c, wcls)
+    if not lemma:
+        return ""
+    senses = c.get("senses") or (
+        c["parts"][0].get("senses", []) if c.get("parts") else []
+    )
+    gloss_parts = [s["gloss"] for s in senses[:2] if s.get("gloss")]
+    gloss = "; ".join(gloss_parts)
+    if len(gloss) > 110:
+        gloss = gloss[:107].rsplit(";", 1)[0].rstrip() + "…"
+
+    return (
+        ' <button type="button" '
+        'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
+        'onclick="event.stopPropagation();'
+        "var f=(window.LUNAJSObject&&window.LUNAJSObject.luna_open_conjugations)||window.luna_open_conjugations;"
+        'if(f)f(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss);" '
+        "onmouseenter=\"this.style.opacity='1'\" onmouseleave=\"this.style.opacity='.8'\" "
+        'title="Show conjugations ({wc})" '
+        'style="font-size:.78em;padding:1px 6px;border-radius:4px;'
+        "border:1px solid currentColor;background:transparent;color:inherit;"
+        'opacity:.8;cursor:pointer;vertical-align:middle;">Conjugations</button>'
+    ).format(
+        lemma=html.escape(lemma, quote=True),
+        rd=html.escape(reading or "", quote=True),
+        wc=html.escape(wcls, quote=True),
+        gl=html.escape(gloss, quote=True),
+    )
 
 
 def _verb_badge_html(vcls):
@@ -1516,6 +1615,7 @@ class MyCishu(cishubase):
         head_tok = _ruby_html(c["surface"], c.get("reading", ""))
         head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
         head += _verb_badge_html(_verb_class(c))
+        head += _conj_button_html(c)
         if en:
             head += " → <b>{}</b>".format(html.escape(en))
         out.append("<div>{}</div>".format(head))
@@ -1575,16 +1675,20 @@ class MyCishu(cishubase):
             vcls = _verb_class(c)
             if form:
                 out.append(
-                    "<div>{}{}{}</div>".format(
-                        _LABEL.format("form"), form, _verb_badge_html(vcls)
+                    "<div>{}{}{}{}</div>".format(
+                        _LABEL.format("form"),
+                        form,
+                        _verb_badge_html(vcls),
+                        _conj_button_html(c),
                     )
                 )
             elif vcls:
                 out.append(
-                    "<div>{}<b>{}</b>{}</div>".format(
+                    "<div>{}<b>{}</b>{}{}</div>".format(
                         _LABEL.format("verb"),
                         html.escape(c["surface"]),
                         _verb_badge_html(vcls),
+                        _conj_button_html(c),
                     )
                 )
         out.append(self._context_html(cards, L, R, lo, hi, tr))

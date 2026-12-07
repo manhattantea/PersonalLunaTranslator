@@ -2111,6 +2111,7 @@ class WordViewer(QWidget):
             "luna_recheck_current_html", self.luna_recheck_current_html
         )
         self.textOutput.bind("luna_search_word", self.from_webview_search_word.emit)
+        self.textOutput.bind("luna_open_conjugations", self._js_open_conjugations)
         self.textOutput.bind("luna_stream_update_ok", self.__stream_update_ok)
         self.textOutput.bind(
             "luna_audio_play_b64",
@@ -2122,6 +2123,18 @@ class WordViewer(QWidget):
         tablayout.setSpacing(0)
         tablayout.addWidget(self.tab)
         tablayout.addWidget(self.textOutput)
+
+    def _js_open_conjugations(
+        self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
+    ):
+        if not lemma or not getattr(gobject, "base", None):
+            return
+        sb = getattr(gobject.base, "sentencebreakdown", None)
+        if sb is not None:
+            # Queue via SentenceBreakdownWindow so ConjugationWindow never runs synchronously inside WebView2 JS callbacks
+            sb._conjugate_signal.emit(
+                lemma, reading or "", word_class or "", gloss or ""
+            )
 
     def switch_hightlightmode(self):
         if isinstance(self.textOutput.internal, (WebviewWidget, EdgeHtmlWidget)):

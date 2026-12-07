@@ -598,63 +598,12 @@ class SentenceBreakdownWindow(closeashidewindow):
                 return "Kuru verb"
         return ""
 
-    @staticmethod
-    def _map_sentence_tokens_to_cards(sentence: str, tokens, token_cards):
-        if not sentence or not tokens or not token_cards:
-            return {}, {}
-
-        tok_spans = []
-        cursor = 0
-        for t_idx, tok in enumerate(tokens):
-            word = getattr(tok, "word", "") or ""
-            if not word:
-                continue
-            pos = sentence.find(word, cursor)
-            if pos < 0:
-                pos = cursor
-            end = pos + len(word)
-            cursor = end
-            if not (tok.isdeli or tok.isshit or not word.strip()):
-                tok_spans.append((t_idx, pos, end))
-
-        card_spans = []
-        cursor = 0
-        for c_idx, tc in enumerate(token_cards):
-            surf = getattr(tc, "surface", "") or ""
-            if not surf:
-                continue
-            pos = sentence.find(surf, cursor)
-            if pos < 0:
-                pos = cursor
-            end = pos + len(surf)
-            cursor = end
-            card_spans.append((c_idx, pos, end))
-
-        tok_to_card = {}
-        card_to_toks = {}
-        for t_idx, ts, te in tok_spans:
-            best_c = None
-            best_ov = 0
-            for c_idx, cs, ce in card_spans:
-                ov = min(te, ce) - max(ts, cs)
-                if ov > 0:
-                    card_to_toks.setdefault(c_idx, []).append(t_idx)
-                    if ov > best_ov:
-                        best_ov = ov
-                        best_c = c_idx
-            if best_c is not None:
-                tok_to_card[t_idx] = best_c
-
-        return tok_to_card, card_to_toks
-
     def _render_tokens_html(
         self,
         tokens,
         sentence: str,
         fallback_html: str,
         scope_id: str = "",
-        card_map: Optional[dict] = None,
-        s_idx: Optional[int] = None,
     ) -> str:
         if not tokens:
             return fallback_html
@@ -701,27 +650,9 @@ class SentenceBreakdownWindow(closeashidewindow):
                         disp=disp,
                     )
                 )
-                linked_cidx = (
-                    card_map.get(t_idx)
-                    if (card_map is not None and s_idx is not None)
-                    else None
-                )
-                if linked_cidx is not None:
-                    cidx_attr = ' data-cidx="{}"'.format(linked_cidx)
-                    hover_attrs = (
-                        "onmouseenter=\"sbTokRangeEnter('{sc}',{ti});sbLinkHoverTok({si},{ci})\" "
-                        'onmouseleave="sbLinkClear()"'
-                    ).format(sc=scope_attr, ti=t_idx, si=s_idx, ci=linked_cidx)
-                else:
-                    cidx_attr = ""
-                    hover_attrs = (
-                        "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\"".format(
-                            sc=scope_attr, ti=t_idx
-                        )
-                    )
                 out.append(
-                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}"{cidx} '
-                    "{hover}>"
+                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}" '
+                    "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\">"
                     "{tok}"
                     '<span class="sb-tok-bar" role="button" tabindex="-1" '
                     "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
@@ -732,8 +663,6 @@ class SentenceBreakdownWindow(closeashidewindow):
                         ti=t_idx,
                         w=word_attr,
                         p=proto_attr,
-                        cidx=cidx_attr,
-                        hover=hover_attrs,
                         tok=tok_span,
                     )
                 )
@@ -755,7 +684,6 @@ class SentenceBreakdownWindow(closeashidewindow):
         self,
         s_idx: int,
         sb: SentenceBreakdown,
-        card_to_toks: Optional[dict] = None,
     ) -> str:
         sent_attr = html.escape(sb.sentence, quote=True)
         if not sb.token_cards:
@@ -765,17 +693,13 @@ class SentenceBreakdownWindow(closeashidewindow):
                 "</div>"
             ).format(sidx=s_idx, s=sent_attr)
 
-        cards_html: List[str] = []
+        rows: List[str] = []
         for c_idx, tc in enumerate(sb.token_cards):
-            surf = tc.surface or ""
-            surf_disp = tc.ruby_html or html.escape(surf)
-            proto = tc.prototype or surf
-            surf_attr = html.escape(surf, quote=True)
-            proto_attr = html.escape(proto, quote=True)
-            tidxs = (card_to_toks or {}).get(c_idx, ())
-            tidxs_attr = ",".join(str(i) for i in tidxs)
+            surf_attr = html.escape(tc.surface, quote=True)
+            proto_attr = html.escape(tc.prototype or "", quote=True)
+            surf_disp = tc.ruby_html or html.escape(tc.surface)
 
-            pill_html = (
+            pos_html = (
                 '<span class="sb-pos-pill">{}</span>'.format(html.escape(tc.pos_label))
                 if tc.pos_label
                 else ""
@@ -796,67 +720,76 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else ""
             )
 
-            conj_btn = ""
+            conj_html = ""
             if tc.conjugatable:
-                conj_tip = (
+                lemma_attr = html.escape(tc.prototype or tc.surface, quote=True)
+                rd_attr = html.escape(tc.reading or "", quote=True)
+                wc_attr = html.escape(tc.verb_class or "", quote=True)
+                gl_attr = html.escape(tc.gloss or "", quote=True)
+                tip_text = (
                     "Show conjugations ({})".format(tc.verb_class)
                     if tc.verb_class
                     else "Show conjugations"
                 )
-                conj_btn = (
-                    '<button class="sb-btn sb-conj-btn" type="button" '
+                conj_html = (
+                    '<button class="sb-conj-btn" type="button" '
                     'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
                     'onclick="event.stopPropagation();sbConjugate(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss)" '
-                    'title="{tip}">&#128203;</button>'
-                ).format(
-                    lemma=proto_attr,
-                    rd=html.escape(tc.reading or "", quote=True),
-                    wc=html.escape(tc.verb_class or "", quote=True),
-                    gl=html.escape(tc.gloss or "", quote=True),
-                    tip=html.escape(conj_tip, quote=True),
+                    'title="{tip}">Conjugations</button>'.format(
+                        lemma=lemma_attr,
+                        rd=rd_attr,
+                        wc=wc_attr,
+                        gl=gl_attr,
+                        tip=html.escape(tip_text, quote=True),
+                    )
                 )
 
-            cards_html.append(
-                '<div class="sb-tcard" data-sidx="{sidx}" data-cidx="{cidx}" '
-                'data-word="{w}" data-proto="{p}" data-tidxs="{tidxs}" '
+            rows.append(
+                '<div class="sb-tcard-row" data-sidx="{sidx}" data-cidx="{cidx}">'
+                '<span class="sb-tcard-rail" role="button" tabindex="-1" '
                 'onmousedown="sbCardRangeDown(event,{sidx},{cidx})" '
-                'onmouseenter="sbCardRangeEnter({sidx},{cidx});sbLinkHoverCard({sidx},{cidx})" '
-                'onmouseleave="sbLinkClear()">'
+                'onmouseenter="sbCardRangeEnter({sidx},{cidx})" '
+                'title="Click for single word, drag for range, or drag endpoints to adjust"></span>'
+                '<div class="sb-tcard" data-sidx="{sidx}" data-cidx="{cidx}" '
+                'data-word="{w}" data-proto="{p}" '
+                'onmousedown="sbCardRangeDown(event,{sidx},{cidx})" '
+                'onmouseenter="sbCardRangeEnter({sidx},{cidx})">'
                 '<div class="sb-tcard-left">'
-                '<span class="sb-tcard-surf">{disp}<span class="sb-tcard-bar"></span></span>'
-                "{pill}"
+                '<div class="sb-tcard-surf">{surf}</div>'
+                "{pos}"
                 "</div>"
-                '<div class="sb-tcard-right">{gloss}{form}</div>'
-                '<div class="sb-actions">'
+                '<div class="sb-tcard-right">'
+                "{gloss}"
+                "{form}"
+                "</div>"
+                '<div class="sb-tcard-actions">'
+                '<div class="sb-tcard-icons">'
                 '<button class="sb-btn" type="button" data-text="{w}" '
                 'onclick="event.stopPropagation();sbCopyCard({sidx},{cidx},this.dataset.text)" '
-                'title="Copy token (or selected range)">&#9986;</button>'
+                'title="Copy selected range (or token)">&#9986;</button>'
                 '<button class="sb-btn" type="button" data-text="{w}" '
                 'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" '
                 'title="Speak token">&#128266;</button>'
-                '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" data-proto="{p}" '
-                "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,this.dataset.sentence,this.dataset.proto,'token')\" "
-                'title="Look up token in sentence">&#128214;</button>'
+                "</div>"
                 "{conj}"
+                "</div>"
                 "</div>"
                 "</div>".format(
                     sidx=s_idx,
                     cidx=c_idx,
                     w=surf_attr,
                     p=proto_attr,
-                    tidxs=tidxs_attr,
-                    disp=surf_disp,
-                    pill=pill_html,
+                    surf=surf_disp,
+                    pos=pos_html,
                     gloss=gloss_html,
                     form=form_html,
-                    s=sent_attr,
-                    conj=conj_btn,
+                    conj=conj_html,
                 )
             )
 
-        return '<div class="sb-tcards" data-sidx="{sidx}" data-sentence="{s}">{cards}</div>'.format(
-            sidx=s_idx, s=sent_attr, cards="".join(cards_html)
-        )
+        return (
+            '<div class="sb-tcards" data-sidx="{sidx}" data-sentence="{s}">{rows}</div>'
+        ).format(sidx=s_idx, s=sent_attr, rows="".join(rows))
 
     def _render_document_html(self) -> str:
         vars_css = ";".join(
@@ -896,22 +829,11 @@ class SentenceBreakdownWindow(closeashidewindow):
                 )
                 sent_attr = html.escape(sb.sentence, quote=True)
                 if globalconfig.get("sentencebreakdown_token_mode", False):
-                    tok_to_card, card_to_toks = self._map_sentence_tokens_to_cards(
-                        sb.sentence, sb.tokens, sb.token_cards
-                    )
-                    sent_disp = self._render_tokens_html(
-                        sb.tokens,
-                        sb.sentence,
-                        sb.ruby_html or html.escape(sb.sentence),
-                        scope_id=sent_scope,
-                        card_map=tok_to_card,
-                        s_idx=s_idx,
-                    )
                     parts.append(
                         '<section class="sb-sentence" data-sidx="{sidx}" data-sentence="{s}">'
                         '<header class="sb-sentence-head">'
                         '<span class="sb-badge">#{idx}</span>'
-                        '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\');sbLinkClear()">{disp}</span>'
+                        '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\')">{disp}</span>'
                         '<div class="sb-actions">'
                         '<button class="sb-btn" type="button" data-text="{s}" '
                         "onclick=\"event.stopPropagation();sbCopyScope('{sscope}',this.dataset.text)\" "
@@ -930,9 +852,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                             idx=s_idx + 1,
                             disp=sent_disp,
                             s=sent_attr,
-                            tcards=self._render_token_cards_html(
-                                s_idx, sb, card_to_toks=card_to_toks
-                            ),
+                            tcards=self._render_token_cards_html(s_idx, sb),
                         )
                     )
                     continue
@@ -1087,35 +1007,34 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tok-wrap.sb-tok-preview .sb-tok-bar::after{"
             "background:rgba(59,130,246,0.55);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.5));}"
             ".sb-tcards{display:flex;flex-direction:column;gap:6px;}"
-            ".sb-tcard{display:flex;align-items:flex-start;gap:10px;background:var(--block);"
-            "border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:6px;"
-            "padding:7px 10px;cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            ".sb-tcard:hover,.sb-tcard.sb-tcard-linked{"
-            "background:rgba(59,130,246,0.06);border-color:rgba(59,130,246,0.55);}"
-            ".sb-tcard.sb-range-selected{"
-            "border-color:var(--accent);background:rgba(59,130,246,0.11);}"
-            ".sb-tcard.sb-range-edge{cursor:ns-resize;}"
-            ".sb-tcard-left{flex:0 0 auto;min-width:115px;max-width:38%;"
-            "display:flex;flex-direction:column;align-items:flex-start;gap:4px;}"
-            ".sb-tcard-surf{display:inline-block;position:relative;font-weight:700;"
-            "font-size:calc(1em * var(--sb-block-scale));padding-bottom:var(--sb-tokbar-h,9px);}"
-            ".sb-tcard-bar{position:absolute;left:0;right:0;bottom:0;"
-            "height:var(--sb-tokbar-h,9px);border-radius:2px;pointer-events:none;}"
-            ".sb-tcard-bar::after{content:'';position:absolute;left:0;right:0;top:50%;"
-            "transform:translateY(-50%);height:max(2px,calc(var(--sb-tokbar-h,9px) * 0.35));"
-            "border-radius:2px;background:var(--tokbar-idle);transition:background 0.1s,height 0.1s;}"
-            ".sb-tcard:hover .sb-tcard-bar::after,.sb-tcard.sb-tcard-linked .sb-tcard-bar::after,"
-            ".sb-tcard.sb-range-selected .sb-tcard-bar::after{"
-            "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            ".sb-tcard-row{display:flex;align-items:stretch;gap:6px;}"
+            ".sb-tcard-rail{width:4px;flex:0 0 4px;border-radius:2px;background:var(--tokbar-idle);"
+            "cursor:pointer;transition:background 0.12s;user-select:none;-webkit-user-select:none;}"
+            ".sb-tcard-row:hover .sb-tcard-rail,.sb-tcard-row.sb-range-selected .sb-tcard-rail{"
+            "background:var(--accent);}"
+            ".sb-tcard{flex:1 1 auto;min-width:0;display:flex;align-items:flex-start;gap:10px;"
+            "background:var(--block);border:1px solid var(--border);border-radius:6px;padding:7px 10px;"
+            "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
+            ".sb-tcard:hover{background:rgba(59,130,246,0.05);border-color:rgba(59,130,246,0.45);}"
+            ".sb-tcard.sb-range-selected{border-color:var(--accent);background:rgba(59,130,246,0.11);}"
+            ".sb-tcard.sb-range-edge,.sb-tcard-row.sb-range-edge .sb-tcard-rail{cursor:ns-resize;}"
+            ".sb-tcard-left{min-width:115px;max-width:38%;flex:0 0 auto;display:flex;"
+            "flex-direction:column;align-items:flex-start;gap:4px;}"
+            ".sb-tcard-surf{font-weight:700;font-size:calc(1em * var(--sb-block-scale));line-height:1.35;}"
             ".sb-pos-pill{display:inline-block;padding:1px 6px;border-radius:4px;"
-            "font-size:calc(0.82em * var(--sb-meta-scale));font-weight:600;"
-            "color:#ffffff;background:var(--accent);line-height:1.35;}"
+            "font-size:calc(0.76em * var(--sb-meta-scale));font-weight:600;color:#ffffff;"
+            "background:#2563eb;user-select:none;-webkit-user-select:none;}"
+            "@media (prefers-color-scheme: dark){.sb-pos-pill{background:#3b82f6;}}"
             ".sb-tcard-right{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;padding-top:1px;}"
-            ".sb-tcard-gloss{font-size:calc(var(--sb-fs) * var(--sb-cishu-scale));color:var(--fg);}"
-            ".sb-tcard-form{font-size:calc(0.92em * var(--sb-meta-scale));color:var(--muted);}"
-            ".sb-tok-wrap.sb-tok-linked .sb-tok{color:var(--accent);background:rgba(59,130,246,0.14);}"
-            ".sb-tok-wrap.sb-tok-linked .sb-tok-bar::after{"
-            "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            ".sb-tcard-gloss{font-size:calc(1em * var(--sb-cishu-scale));color:var(--fg);}"
+            ".sb-tcard-form{font-size:calc(1em * var(--sb-meta-scale));color:var(--muted);}"
+            ".sb-tcard-actions{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:0 0 auto;"
+            "user-select:none;-webkit-user-select:none;}"
+            ".sb-tcard-icons{display:flex;align-items:center;gap:2px;}"
+            ".sb-conj-btn{border:1px solid var(--border);background:transparent;color:var(--muted);"
+            "cursor:pointer;padding:2px 7px;border-radius:4px;font-size:calc(0.85em * var(--sb-meta-scale));"
+            "font-weight:600;white-space:nowrap;transition:border-color 0.12s,color 0.12s,background 0.12s;}"
+            ".sb-conj-btn:hover{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,0.08);}"
             "</style></head><body>"
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
@@ -1208,10 +1127,10 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbCards(sIdx){return document.querySelectorAll('.sb-tcard[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
-            "function _sbClearClasses(){document.querySelectorAll('.sb-block,.sb-tcard').forEach(function(el){"
-            "el.classList.remove('sb-range-selected','sb-range-edge','sb-tcard-linked');});"
+            "function _sbClearClasses(){document.querySelectorAll('.sb-block,.sb-tcard,.sb-tcard-row').forEach(function(el){"
+            "el.classList.remove('sb-range-selected','sb-range-edge');});"
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
-            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge','sb-tok-linked');});}"
+            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
             "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCardSel=null;_sbCardDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
             "function sbCopyText(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
@@ -1232,33 +1151,14 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(_sbCardSel&&_sbCardSel.sIdx===sIdx&&cIdx>=_sbCardSel.lo&&cIdx<=_sbCardSel.hi&&_sbCombined){"
             "sbCopyText(_sbCombined);return;}"
             "sbCopyText(surface);}"
-            "function _sbHighlightLinkedToksForCards(sIdx,lo,hi){"
-            "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
-            "if(i>=lo&&i<=hi&&el.dataset.tidxs){"
-            "el.dataset.tidxs.split(',').forEach(function(ti){if(!ti)return;"
-            "var t=document.querySelector('.sb-tok-wrap[data-scope=\"s-'+sIdx+'\"][data-tidx=\"'+ti+'\"]');"
-            "if(t)t.classList.add('sb-tok-linked');});}});}"
-            "function sbLinkClear(){"
-            "document.querySelectorAll('.sb-tok-wrap.sb-tok-linked').forEach(function(el){el.classList.remove('sb-tok-linked');});"
-            "document.querySelectorAll('.sb-tcard.sb-tcard-linked').forEach(function(el){el.classList.remove('sb-tcard-linked');});"
-            "if(_sbCardSel){_sbHighlightLinkedToksForCards(_sbCardSel.sIdx,_sbCardSel.lo,_sbCardSel.hi);}}"
-            "function sbLinkHoverCard(sIdx,cIdx){"
-            "sbLinkClear();"
-            "var card=document.querySelector('.sb-tcard[data-sidx=\"'+sIdx+'\"][data-cidx=\"'+cIdx+'\"]');"
-            "if(!card||!card.dataset.tidxs)return;"
-            "card.dataset.tidxs.split(',').forEach(function(ti){if(!ti)return;"
-            "var t=document.querySelector('.sb-tok-wrap[data-scope=\"s-'+sIdx+'\"][data-tidx=\"'+ti+'\"]');"
-            "if(t)t.classList.add('sb-tok-linked');});}"
-            "function sbLinkHoverTok(sIdx,cIdx){"
-            "sbLinkClear();"
-            "var card=document.querySelector('.sb-tcard[data-sidx=\"'+sIdx+'\"][data-cidx=\"'+cIdx+'\"]');"
-            "if(card)card.classList.add('sb-tcard-linked');}"
             "function _sbPaintCardRange(sIdx,lo,hi){"
             "_sbClearClasses();"
             "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
+            "var row=el.closest('.sb-tcard-row');"
             "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');"
-            "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-range-edge');}});"
-            "_sbHighlightLinkedToksForCards(sIdx,lo,hi);}"
+            "if(row)row.classList.add('sb-range-selected');"
+            "if(lo<hi&&(i===lo||i===hi)){el.classList.add('sb-range-edge');"
+            "if(row)row.classList.add('sb-range-edge');}}});}"
             "function _sbCommitCardSelection(sIdx,lo,hi){"
             "_sbTokDrag=null;_sbTokSel=null;_sbBlockDrag=null;_sbBlockSel=null;_sbCardSel={sIdx:sIdx,lo:lo,hi:hi};"
             "_sbPaintCardRange(sIdx,lo,hi);"
@@ -1316,7 +1216,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
             "_sbTokDrag={sc:sc,anchor:opp,end:tIdx,startEnd:tIdx,moved:false,isResize:true};return;}"
-            "_sbBlockDrag=null;_sbBlockSel=null;_sbTokSel=null;"
+            "_sbBlockDrag=null;_sbBlockSel=null;_sbCardDrag=null;_sbCardSel=null;_sbTokSel=null;"
             "_sbTokDrag={sc:sc,anchor:tIdx,end:tIdx,moved:false,isResize:false};"
             "_sbPaintTokRange(sc,tIdx,tIdx);}"
             "function _sbPaintBlockRange(sIdx,lo,hi){"

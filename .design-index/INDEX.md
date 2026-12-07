@@ -1,0 +1,1 @@
+- sentence-breakdown | "Sentence Breakdown", token minicards, readingaid, ichimoe, conjugation window, font settings | src/LunaTranslator/gui/

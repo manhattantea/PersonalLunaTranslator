@@ -10,6 +10,7 @@ from typing import Callable, List, Optional, Tuple
 import gobject
 from cishu.selfbuild import Cishu as SelfbuildCishu
 from myutils.config import globalconfig
+from myutils import jp_conjugator
 from myutils.mecab import _base as MecabBase
 from sometypes import WordSegResult
 
@@ -108,11 +109,27 @@ class PhraseBlock:
 
 
 @dataclass
+class TokenCard:
+    surface: str
+    reading: str = ""
+    ruby_html: str = ""
+    prototype: str = ""
+    pos_kind: str = "other"  # verb | noun | adj | adv | particle | other
+    pos_label: str = ""
+    verb_class: str = ""
+    gloss: str = ""
+    form_chain: str = ""
+    conjugatable: bool = False
+    loading: bool = True
+
+
+@dataclass
 class SentenceBreakdown:
     sentence: str
     ruby_html: str = ""
     tokens: List[WordSegResult] = field(default_factory=list)
     blocks: List[PhraseBlock] = field(default_factory=list)
+    token_cards: List[TokenCard] = field(default_factory=list)
 
 
 def _strip_outer_quotes(s: str) -> str:
@@ -617,6 +634,284 @@ def _run_cishu_block(wrapper, internal, block_text: str, sentence: str) -> str:
                     pass
 
 
+def _mecab_verb_class(tok: WordSegResult) -> str:
+    wc = tok.wordclass or ""
+    if wc == "形容詞":
+        return "i-adj"
+    if wc != "動詞":
+        return ""
+    for item in getattr(tok, "info", None) or ():
+        if not isinstance(item, str):
+            continue
+        if item.startswith("五段"):
+            return "Godan"
+        if item.startswith("上一段") or item.startswith("下一段"):
+            return "Ichidan"
+        if item.startswith("サ行変格"):
+            return "Suru verb"
+        if item.startswith("カ行変格"):
+            return "Kuru verb"
+    return ""
+
+
+def _mecab_pos_meta(tok: WordSegResult) -> Tuple[str, str, str]:
+    wc = tok.wordclass or ""
+    if wc == "動詞":
+        vcls = _mecab_verb_class(tok)
+        return "verb", vcls or "Verb", vcls
+    if wc == "形容詞":
+        return "adj", "i-adj", "i-adj"
+    if wc == "形状詞":
+        return "adj", "na-adj", ""
+    if wc == "助詞":
+        return "particle", "Particle", ""
+    if wc in ("副詞", "連体詞", "接続詞", "感動詞"):
+        return "adv", "Adv", ""
+    if wc in ("名詞", "代名詞", "接頭辞", "接尾辞"):
+        return "noun", "Noun", ""
+    return "other", "", ""
+
+
+def build_local_token_cards(tokens: List[WordSegResult]) -> List[TokenCard]:
+    if not tokens:
+        return []
+
+    groups: List[Tuple[str, List[WordSegResult]]] = []
+    for tok in tokens:
+        if _token_is_delim(tok) or not (tok.word or "").strip():
+            continue
+        kind = _token_pos_kind(tok)
+        if kind == "aux" and groups and groups[-1][0] == "pred":
+            groups[-1][1].append(tok)
+        elif kind == "prt" and groups and groups[-1][0] == "prt":
+            groups[-1][1].append(tok)
+        else:
+            groups.append((kind, [tok]))
+
+    cards: List[TokenCard] = []
+    for g_kind, g_toks in groups:
+        head = g_toks[0]
+        surface = "".join(t.word for t in g_toks)
+        reading = "".join(t.kana or t.word for t in g_toks)
+        if g_kind == "prt":
+            pos_kind, pos_label, verb_class = "particle", "Particle", ""
+            prototype = surface
+        else:
+            pos_kind, pos_label, verb_class = _mecab_pos_meta(head)
+            prototype = getattr(head, "prototype", "") or head.word
+            if len(g_toks) > 1 and prototype != surface:
+                reading = head.kana or prototype
+
+        cards.append(
+            TokenCard(
+                surface=surface,
+                reading=reading,
+                ruby_html=make_ruby_html(g_toks),
+                prototype=prototype,
+                pos_kind=pos_kind,
+                pos_label=pos_label,
+                verb_class=verb_class,
+                gloss="",
+                form_chain="",
+                conjugatable=jp_conjugator.is_conjugatable(verb_class),
+                loading=True,
+            )
+        )
+    return cards
+
+
+def _merge_stacked_ichimoe_cards(cards: list, is_particle_fn) -> list:
+    if not cards:
+        return []
+
+    def _is_standalone_prt(c: dict) -> bool:
+        if not c or c.get("parts"):
+            return False
+        if callable(is_particle_fn):
+            return bool(is_particle_fn(c))
+        return (c.get("surface") or "") in _FALLBACK_PARTICLES
+
+    def _short_gloss(c: dict) -> str:
+        senses = c.get("senses") or []
+        return senses[0].get("gloss", "").strip() if senses else ""
+
+    merged: list = []
+    for raw in cards:
+        c = dict(raw)
+        if (
+            merged
+            and _is_standalone_prt(merged[-1])
+            and _is_standalone_prt(c)
+            and merged[-1].get("part") == c.get("part")
+        ):
+            prev = merged[-1]
+            prev_s = prev.get("surface") or ""
+            cur_s = c.get("surface") or ""
+            prev_r = prev.get("reading") or prev_s
+            cur_r = c.get("reading") or cur_s
+            prev["surface"] = prev_s + cur_s
+            prev["reading"] = prev_r + cur_r
+            prev["base"] = prev["surface"]
+
+            g1 = _short_gloss(prev)
+            g2 = _short_gloss(c)
+            combined_g = " + ".join(g for g in (g1, g2) if g)
+            prev["senses"] = (
+                [{"pos": "[prt]", "gloss": combined_g}] if combined_g else []
+            )
+        else:
+            merged.append(c)
+    return merged
+
+
+def _format_form_chain(c: dict, proto: str, conj_text_fn, base_fn) -> str:
+    parts = c.get("parts") or []
+    if parts:
+        segs: List[str] = []
+        for idx, part in enumerate(parts):
+            ct = conj_text_fn(part) if callable(conj_text_fn) else ""
+            if idx == 0:
+                if ct:
+                    segs.append(ct)
+            else:
+                p_surf = (
+                    base_fn(part) if callable(base_fn) else (part.get("surface") or "")
+                )
+                piece = (
+                    "{} ({})".format(p_surf, ct) if (p_surf and ct) else (ct or p_surf)
+                )
+                if piece:
+                    segs.append(piece)
+        chain = " + ".join(segs)
+        if chain:
+            return "{} → {}".format(proto, chain) if proto else chain
+        return ""
+
+    ct = conj_text_fn(c) if callable(conj_text_fn) else ""
+    if ct:
+        return "{} → {}".format(proto, ct) if proto else ct
+    return ""
+
+
+def build_ichimoe_token_cards(
+    subclauses: List[str], cishu_internal, mecab_tokens: List[WordSegResult]
+) -> List[TokenCard]:
+    if not hasattr(cishu_internal, "_cards"):
+        fallback = build_local_token_cards(mecab_tokens)
+        for tc in fallback:
+            tc.loading = False
+        return fallback
+
+    mod = inspect.getmodule(type(cishu_internal))
+    is_particle_fn = getattr(mod, "_is_particle", None)
+    kind_fn = getattr(mod, "_kind", None)
+    verb_class_fn = getattr(mod, "_verb_class", None)
+    base_fn = getattr(mod, "_base", None)
+    conj_text_fn = getattr(mod, "_conj_text", None)
+    tags_fn = getattr(mod, "_tags", None)
+    ruby_html_fn = getattr(mod, "_ruby_html", None)
+    split_head_fn = getattr(mod, "_split_head", None)
+    conj_lemma_reading_fn = getattr(mod, "_conj_lemma_reading", None)
+
+    token_cards: List[TokenCard] = []
+    for sub_text in subclauses:
+        try:
+            with _CISHU_LOCK:
+                cards = cishu_internal._cards(sub_text)
+        except Exception:
+            print_exc()
+            cards = []
+
+        if not cards:
+            continue
+
+        merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
+        for c in merged_cards:
+            surface = (c.get("surface") or "").strip()
+            if not surface:
+                continue
+
+            is_prt = (
+                bool(is_particle_fn(c))
+                if callable(is_particle_fn)
+                else (surface in _FALLBACK_PARTICLES)
+            )
+            tags = tags_fn(c) if callable(tags_fn) else set()
+            vcls = verb_class_fn(c) if callable(verb_class_fn) else ""
+            ckind = kind_fn(c) if callable(kind_fn) else None
+
+            verb_class = ""
+            if is_prt:
+                pos_kind, pos_label = "particle", "Particle"
+            elif vcls:
+                pos_kind, pos_label, verb_class = "verb", vcls, vcls
+            elif tags & {"adj-i", "adj-ix"}:
+                pos_kind, pos_label, verb_class = "adj", "i-adj", "i-adj"
+            elif "adj-na" in tags:
+                pos_kind, pos_label = "adj", "na-adj"
+            elif ckind == "adv":
+                pos_kind, pos_label = "adv", "Adv"
+            elif ckind in ("noun", "num"):
+                pos_kind, pos_label = "noun", "Noun"
+            else:
+                pos_kind, pos_label = "other", ""
+
+            senses = c.get("senses") or (
+                c["parts"][0].get("senses", []) if c.get("parts") else []
+            )
+            gloss_parts = [
+                (s.get("gloss") or "").strip()
+                for s in senses[:2]
+                if (s.get("gloss") or "").strip()
+            ]
+            gloss = "; ".join(gloss_parts)
+            if len(gloss) > 110:
+                gloss = gloss[:107].rstrip() + "..."
+
+            surf_reading = (c.get("reading") or "").strip()
+            if verb_class and callable(conj_lemma_reading_fn):
+                proto, lemma_reading = conj_lemma_reading_fn(c, verb_class)
+                proto = proto or surface
+                lemma_reading = (lemma_reading or "").strip() or surf_reading
+            else:
+                proto = (base_fn(c) if callable(base_fn) else "") or surface
+                lemma_reading = surf_reading
+                if c.get("base") and callable(split_head_fn):
+                    base_rd = (split_head_fn(c["base"]).get("reading") or "").strip()
+                    if base_rd:
+                        lemma_reading = base_rd
+
+            ruby = (
+                ruby_html_fn(surface, surf_reading)
+                if callable(ruby_html_fn)
+                else surface
+            )
+            form_chain = _format_form_chain(c, proto, conj_text_fn, base_fn)
+
+            token_cards.append(
+                TokenCard(
+                    surface=surface,
+                    reading=lemma_reading or surf_reading,
+                    ruby_html=ruby,
+                    prototype=proto,
+                    pos_kind=pos_kind,
+                    pos_label=pos_label,
+                    verb_class=verb_class,
+                    gloss=gloss,
+                    form_chain=form_chain,
+                    conjugatable=jp_conjugator.is_conjugatable(verb_class),
+                    loading=False,
+                )
+            )
+
+    if not token_cards:
+        fallback = build_local_token_cards(mecab_tokens)
+        for tc in fallback:
+            tc.loading = False
+        return fallback
+    return token_cards
+
+
 def _snapshot(breakdowns: List[SentenceBreakdown]) -> List[SentenceBreakdown]:
     return [
         SentenceBreakdown(
@@ -624,6 +919,7 @@ def _snapshot(breakdowns: List[SentenceBreakdown]) -> List[SentenceBreakdown]:
             ruby_html=sb.ruby_html,
             tokens=list(sb.tokens),
             blocks=[replace(b) for b in sb.blocks],
+            token_cards=[replace(tc) for tc in sb.token_cards],
         )
         for sb in breakdowns
     ]
@@ -631,6 +927,7 @@ def _snapshot(breakdowns: List[SentenceBreakdown]) -> List[SentenceBreakdown]:
 
 def build_local_preview(
     text: str,
+    token_mode: bool = False,
 ) -> Tuple[List[SentenceBreakdown], List[List[WordSegResult]]]:
     """Run UniDic-MeCab synchronously on the main thread to produce an instant local breakdown."""
     sentences = split_sentences(text)
@@ -658,6 +955,7 @@ def build_local_preview(
                 ruby_html=make_ruby_html(tokens),
                 tokens=tokens,
                 blocks=blocks,
+                token_cards=build_local_token_cards(tokens) if token_mode else [],
             )
         )
         sentence_tokens.append(tokens)
@@ -671,12 +969,13 @@ def analyze_hooked_text(
     precomputed: Optional[
         Tuple[List[SentenceBreakdown], List[List[WordSegResult]]]
     ] = None,
+    token_mode: bool = False,
 ) -> List[SentenceBreakdown]:
     if precomputed is not None:
         breakdowns, sentence_tokens = precomputed
         sentences = [sb.sentence for sb in breakdowns]
     else:
-        breakdowns, sentence_tokens = build_local_preview(text)
+        breakdowns, sentence_tokens = build_local_preview(text, token_mode=token_mode)
         sentences = [sb.sentence for sb in breakdowns]
 
     if not sentences or cancel_event.is_set():
@@ -691,6 +990,9 @@ def analyze_hooked_text(
             for block in sb.blocks:
                 block.loading = False
                 block.is_fallback = True
+            if token_mode:
+                for tc in sb.token_cards:
+                    tc.loading = False
         if on_progress is not None and not cancel_event.is_set():
             on_progress(_snapshot(breakdowns), "missing_selfbuild")
         return breakdowns
@@ -700,6 +1002,15 @@ def analyze_hooked_text(
             return breakdowns
 
         subclauses = _split_subclauses(sentence)
+
+        if token_mode:
+            breakdowns[s_idx].token_cards = build_ichimoe_token_cards(
+                subclauses, internal, sentence_tokens[s_idx]
+            )
+            if on_progress is not None and not cancel_event.is_set():
+                on_progress(_snapshot(breakdowns), "progress")
+            continue
+
         refined_blocks: List[PhraseBlock] = []
         sub_aligned_tokens = _align_tokens_to_spans(
             sentence, subclauses, sentence_tokens[s_idx]

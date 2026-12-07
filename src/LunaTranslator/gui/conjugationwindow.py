@@ -9,13 +9,146 @@ import gobject
 from qtsymbols import *
 from myutils.config import globalconfig
 from myutils.jp_conjugator import ConjugationTable, conjugate
+from cishu.readingaid import _ruby_html
+from gui.dynalang import LDialog, LFormLayout
 from gui.usefulwidget import (
     closeashidewindow,
     auto_select_webview,
     create_centered_rect,
     getIconButton,
     getsimpleswitch,
+    getspinbox,
 )
+
+
+# Single source of truth for configurable font sizes and table column widths in ConjugationWindow
+# Each entry: (config_key, label, css_var, unit, default, min_val, max_val, step)
+_CONJ_FONT_PREFS = (
+    ("conjugation_fontsize", "Base font size (px)", "--conj-fs", "px", 14, 8, 36, 1),
+    (
+        "conjugation_head_scale",
+        "Header scale",
+        "--conj-head-scale",
+        "",
+        1.25,
+        0.50,
+        2.50,
+        0.05,
+    ),
+    (
+        "conjugation_form_scale",
+        "Form column scale",
+        "--conj-form-scale",
+        "",
+        0.88,
+        0.50,
+        2.50,
+        0.05,
+    ),
+    (
+        "conjugation_jp_scale",
+        "Conjugation column scale",
+        "--conj-jp-scale",
+        "",
+        1.00,
+        0.50,
+        2.50,
+        0.05,
+    ),
+    (
+        "conjugation_en_scale",
+        "Meaning column scale",
+        "--conj-en-scale",
+        "",
+        0.92,
+        0.50,
+        2.50,
+        0.05,
+    ),
+    (
+        "conjugation_col_form_pct",
+        "Form column width (%)",
+        "--conj-col-form",
+        "%",
+        28,
+        15,
+        50,
+        1,
+    ),
+    (
+        "conjugation_col_jp_pct",
+        "Conjugation column width (%)",
+        "--conj-col-jp",
+        "%",
+        38,
+        20,
+        60,
+        1,
+    ),
+)
+
+
+class ConjugationFontDialog(LDialog):
+    def __init__(self, parent: "ConjugationWindow") -> None:
+        super().__init__(parent, Qt.WindowType.WindowCloseButtonHint)
+        self.setWindowTitle("Font & Table Settings")
+        self.setMinimumWidth(340)
+        form = LFormLayout(self)
+        form.setContentsMargins(12, 12, 12, 12)
+        form.setSpacing(8)
+
+        widgets = {}
+        for (
+            cfg_key,
+            label,
+            _css_var,
+            unit,
+            default,
+            mini,
+            maxi,
+            step,
+        ) in _CONJ_FONT_PREFS:
+            is_int = bool(unit)
+            spin = getspinbox(
+                mini,
+                maxi,
+                globalconfig,
+                cfg_key,
+                double=not is_int,
+                step=step,
+                callback=lambda _v: parent._apply_font_prefs(),
+                default=default,
+            )
+            widgets[cfg_key] = spin
+            form.addRow(label, spin)
+
+        reset_btn = QPushButton("Reset Defaults", self)
+
+        def _reset():
+            for (
+                cfg_key,
+                _label,
+                _css_var,
+                unit,
+                default,
+                _mini,
+                _maxi,
+                _step,
+            ) in _CONJ_FONT_PREFS:
+                globalconfig[cfg_key] = default
+                w = widgets[cfg_key]
+                w.blockSignals(True)
+                w.setValue(int(default) if unit else float(default))
+                w.blockSignals(False)
+            parent._apply_font_prefs()
+
+        reset_btn.clicked.connect(_reset)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_row.addWidget(reset_btn)
+        form.addRow("", btn_row)
+
+        self.exec()
 
 
 class ConjugationWindow(closeashidewindow):
@@ -71,6 +204,19 @@ class ConjugationWindow(closeashidewindow):
         bar_layout.addWidget(polite_lbl)
         bar_layout.addWidget(polite_sw)
 
+        ruby_lbl = QLabel("Furigana", topbar)
+        ruby_lbl.setToolTip("Show kanji-only ruby furigana in the Conjugation column")
+        ruby_sw = getsimpleswitch(
+            globalconfig,
+            "conjugation_ruby",
+            default=True,
+            callback=self._rerender,
+            parent=topbar,
+        )
+        ruby_sw.setToolTip("Show kanji-only ruby furigana in the Conjugation column")
+        bar_layout.addWidget(ruby_lbl)
+        bar_layout.addWidget(ruby_sw)
+
         btn_smaller = QPushButton("A-", topbar)
         btn_smaller.setMinimumSize(38, 26)
         btn_smaller.setStyleSheet("padding: 2px 6px; font-weight: 600;")
@@ -84,6 +230,14 @@ class ConjugationWindow(closeashidewindow):
         btn_larger.setToolTip("Larger font")
         btn_larger.clicked.connect(lambda: self._adjust_font_size(1))
         bar_layout.addWidget(btn_larger)
+
+        btn_font = getIconButton(
+            callback=lambda: ConjugationFontDialog(self),
+            icon="fa.font",
+            tips="Font & table settings",
+            parent=topbar,
+        )
+        bar_layout.addWidget(btn_font)
 
         btn_speak = getIconButton(
             callback=self._speak_lemma,
@@ -121,22 +275,63 @@ class ConjugationWindow(closeashidewindow):
                     "{} · {}".format(table.lemma, table.word_class)
                 )
         self._safe_set_html(self._render_html())
-        # show window and bring to front so updating an already-open Conjugations window raises it cleanly
         self.realshowhidefunction(True)
-        # call self.raise_() and self.activateWindow()
+        self.raise_()
+        self.activateWindow()
 
     def _rerender(self, *_args):
         if self._loaded:
             self._safe_set_html(self._render_html())
 
+    def _font_css_vars(self) -> dict:
+        vars_map = {}
+        col_pcts = {}
+        for (
+            cfg_key,
+            _label,
+            css_var,
+            unit,
+            default,
+            mini,
+            maxi,
+            _step,
+        ) in _CONJ_FONT_PREFS:
+            val = globalconfig.get(cfg_key, default)
+            if unit:
+                clamped = max(int(mini), min(int(maxi), int(val)))
+                if unit == "%":
+                    col_pcts[css_var] = clamped
+                else:
+                    vars_map[css_var] = "{}{}".format(clamped, unit)
+            else:
+                clamped = max(float(mini), min(float(maxi), float(val)))
+                vars_map[css_var] = "{:.2f}".format(clamped)
+
+        # Keep Form + Conjugation <= 85% so Meaning always retains at least 15% width
+        form_pct = col_pcts.get("--conj-col-form", 28)
+        jp_pct = col_pcts.get("--conj-col-jp", 38)
+        if form_pct + jp_pct > 85:
+            jp_pct = max(20, 85 - form_pct)
+            if form_pct + jp_pct > 85:
+                form_pct = max(15, 85 - jp_pct)
+        vars_map["--conj-col-form"] = "{}%".format(form_pct)
+        vars_map["--conj-col-jp"] = "{}%".format(jp_pct)
+        return vars_map
+
+    def _apply_font_prefs(self):
+        if self.webview is None:
+            return
+        self.webview.eval(
+            "if(window.conjApplyPrefs)conjApplyPrefs({});".format(
+                json.dumps(self._font_css_vars())
+            )
+        )
+
     def _adjust_font_size(self, delta: int):
         cur = int(globalconfig.get("conjugation_fontsize", 14))
         new_size = max(8, min(36, cur + delta))
         globalconfig["conjugation_fontsize"] = new_size
-        if self.webview is not None:
-            self.webview.eval(
-                "if(window.conjSetFontSize)conjSetFontSize({});".format(new_size)
-            )
+        self._apply_font_prefs()
 
     def _speak_lemma(self):
         if self._table is not None and getattr(gobject, "base", None):
@@ -171,17 +366,20 @@ class ConjugationWindow(closeashidewindow):
             QTimer.singleShot(0, lambda: self._safe_set_html(pending))
 
     def _render_html(self) -> str:
-        fs = max(8, min(36, int(globalconfig.get("conjugation_fontsize", 14))))
+        vars_css = ";".join(
+            "{}:{}".format(k, v) for k, v in self._font_css_vars().items()
+        )
         polite_mode = bool(globalconfig.get("conjugation_polite", False))
+        ruby_mode = bool(globalconfig.get("conjugation_ruby", True))
 
         css = (
-            ":root{--conj-fs:" + str(fs) + "px;--bg:#f7f8fa;--card:#ffffff;"
+            ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;"
             "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;"
-            "--pill-verb-bg:#2563eb;--pill-adj-bg:#d97706;--row-hover:rgba(59,130,246,0.06);}"
+            "--pill-bg:#2563eb;--row-hover:rgba(59,130,246,0.06);}"
             "@media (prefers-color-scheme: dark){"
             ":root{--bg:#16181d;--card:#1f232b;--fg:#e6eaf0;--muted:#9aa4b2;"
-            "--border:#323846;--accent:#60a5fa;--pill-verb-bg:#3b82f6;"
-            "--pill-adj-bg:#f59e0b;--row-hover:rgba(96,165,250,0.10);}}"
+            "--border:#323846;--accent:#60a5fa;--pill-bg:#3b82f6;"
+            "--row-hover:rgba(96,165,250,0.10);}}"
             "*{box-sizing:border-box;}"
             "body{margin:0;padding:12px;background:var(--bg);color:var(--fg);"
             "font-family:system-ui,-apple-system,'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;"
@@ -191,11 +389,10 @@ class ConjugationWindow(closeashidewindow):
             ".cj-head{background:var(--card);border:1px solid var(--border);border-radius:8px;"
             "padding:10px 12px;margin-bottom:10px;}"
             ".cj-head-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}"
-            ".cj-lemma{font-weight:700;font-size:1.25em;}"
+            ".cj-lemma{font-weight:700;font-size:calc(1em * var(--conj-head-scale));}"
             ".cj-reading{color:var(--muted);font-size:0.95em;}"
             ".cj-pill{display:inline-block;padding:1px 7px;border-radius:4px;font-size:0.78em;"
-            "font-weight:600;color:#ffffff;background:var(--pill-verb-bg);}"
-            ".cj-pill.cj-pill-adj{background:var(--pill-adj-bg);}"
+            "font-weight:600;color:#ffffff;background:var(--pill-bg);}"
             ".cj-gloss{color:var(--muted);font-size:0.92em;margin-top:4px;}"
             ".cj-table-wrap{background:var(--card);border:1px solid var(--border);"
             "border-radius:8px;overflow:hidden;}"
@@ -205,13 +402,14 @@ class ConjugationWindow(closeashidewindow):
             "table.cj-tbl td{padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:middle;}"
             "table.cj-tbl tr:last-child td{border-bottom:none;}"
             "table.cj-tbl tbody tr:hover{background:var(--row-hover);}"
-            ".cj-col-form{width:28%;color:var(--muted);font-size:0.88em;white-space:nowrap;}"
-            ".cj-col-jp{width:38%;}"
-            ".cj-col-en{width:34%;color:var(--fg);font-size:0.92em;}"
+            ".cj-col-form{width:var(--conj-col-form);color:var(--muted);font-size:calc(1em * var(--conj-form-scale));white-space:nowrap;}"
+            ".cj-col-jp{width:var(--conj-col-jp);font-size:calc(1em * var(--conj-jp-scale));}"
+            ".cj-col-en{width:auto;color:var(--fg);font-size:calc(1em * var(--conj-en-scale));}"
             ".cj-jp-row{display:flex;align-items:center;gap:6px;}"
             ".cj-jp-btn{cursor:pointer;font-weight:700;color:var(--fg);border-radius:4px;padding:1px 3px;}"
             ".cj-jp-btn:hover{color:var(--accent);background:rgba(59,130,246,0.12);}"
             ".cj-jp-read{font-size:0.8em;color:var(--muted);}"
+            "ruby rt,rt{font-size:0.62em;opacity:0.75;user-select:none;-webkit-user-select:none;}"
             ".cj-spk{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:0.85em;}"
             ".cj-spk:hover{background:var(--border);color:var(--fg);}"
@@ -225,6 +423,8 @@ class ConjugationWindow(closeashidewindow):
             "function conjCopy(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_conj_copy)window.LUNAJSObject.luna_conj_copy(t);"
             "else if(window.luna_conj_copy)window.luna_conj_copy(t);}"
+            "function conjApplyPrefs(varsMap){var root=document.documentElement;"
+            "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}}"
             "function conjSetFontSize(px){document.documentElement.style.setProperty('--conj-fs',px+'px');}"
             "</script>"
         )
@@ -232,7 +432,7 @@ class ConjugationWindow(closeashidewindow):
         if self._table is None:
             body = (
                 '<div class="cj-empty">'
-                "Click Conj on any verb or i-adjective to inspect its conjugations."
+                "Click Conjugations on any verb or i-adjective to inspect its conjugations."
                 "</div>"
             )
             return (
@@ -245,7 +445,6 @@ class ConjugationWindow(closeashidewindow):
             )
 
         tbl = self._table
-        # use uniform blue pill style (.cj-pill) for all word classes including i-adj (matching token cards)
         pill_cls = "cj-pill"
         reading_html = (
             '<span class="cj-reading">({})</span>'.format(html.escape(tbl.reading))
@@ -279,11 +478,16 @@ class ConjugationWindow(closeashidewindow):
             jp = entry.polite_jp if polite_mode else entry.plain_jp
             rd = entry.polite_reading if polite_mode else entry.plain_reading
             jp_js = html.escape(json.dumps(jp), quote=True)
-            sub_rd = (
-                '<div class="cj-jp-read">{}</div>'.format(html.escape(rd))
-                if rd and rd != jp
-                else ""
-            )
+            if ruby_mode:
+                jp_disp = _ruby_html(jp, rd)
+                sub_rd = ""
+            else:
+                jp_disp = html.escape(jp)
+                sub_rd = (
+                    '<div class="cj-jp-read">{}</div>'.format(html.escape(rd))
+                    if rd and rd != jp
+                    else ""
+                )
             rows_html.append(
                 "<tr>"
                 '<td class="cj-col-form">{label}</td>'
@@ -298,7 +502,7 @@ class ConjugationWindow(closeashidewindow):
                 "</tr>".format(
                     label=html.escape(entry.label),
                     jp_js=jp_js,
-                    jp=html.escape(jp),
+                    jp=jp_disp,
                     sub_rd=sub_rd,
                     en=html.escape(entry.english),
                 )

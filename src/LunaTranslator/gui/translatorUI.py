@@ -761,6 +761,7 @@ class TranslatorWindow(resizableframeless):
         if sb is not None:
             candidates.append(sb)
             candidates.append(getattr(sb, "_sentence_searchwordW", None))
+            candidates.append(getattr(sb, "_conjugationW", None))
         sw = getattr(base, "searchwordW", None)
         if sw is not None:
             candidates.append(sw)
