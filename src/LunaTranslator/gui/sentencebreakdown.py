@@ -126,6 +126,9 @@ class SentenceBreakdownFontDialog(LDialog):
         )
         form.addRow("Vertical token cards (beta)", token_mode_sw)
 
+        # add "Pin sentence header" switch bound to globalconfig["sentencebreakdown_pin_header"] (default True)
+        # wire callback to parent._apply_pin_pref so toggling updates live without re-analyzing
+
         widgets = {}
         for cfg_key, label, _css_var, is_px, default, mini, maxi, step in _FONT_PREFS:
             spin = getspinbox(
@@ -491,6 +494,11 @@ class SentenceBreakdownWindow(closeashidewindow):
                 json.dumps(self._font_css_vars())
             )
         )
+
+    def _apply_pin_pref(self, *_args):
+        # if webview is None, return early
+        # read bool(globalconfig.get("sentencebreakdown_pin_header", True))
+        # call window.sbSetPinHeader(enabled) in webview.eval to toggle pinning live without reloading HTML
 
     def _start_analysis(self, text: str):
         self._ensure_loaded()
@@ -1001,6 +1009,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "--border:#323846;--accent:#60a5fa;--warn-bg:#332814;--warn-bd:#926a1c;"
             "--tokbar-idle:rgba(197,225,247,0.45);}}"
             "*{box-sizing:border-box;}"
+            # use overflow-x: clip instead of overflow-x: hidden on body so CSS position: sticky works in Chromium/WebView2
             "body{margin:0;padding:12px;background:var(--bg);color:var(--fg);outline:none;"
             "font-family:system-ui,-apple-system,'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;"
             "font-size:var(--sb-fs);line-height:1.5;overflow-x:hidden;word-wrap:break-word;}"
@@ -1011,6 +1020,11 @@ class SentenceBreakdownWindow(closeashidewindow):
             "border:1px solid var(--warn-bd);font-size:calc(1em * var(--sb-meta-scale));}"
             ".sb-sentence{background:var(--card);border:1px solid var(--border);"
             "border-radius:8px;padding:10px 12px;}"
+            # sticky sentence header: span full card width via negative margins (-10px -12px 8px -12px) and matching padding (10px 12px 8px 12px)
+            # give opaque background var(--card) and border-radius 8px 8px 0 0 so scrolling cards never bleed through above or behind the header
+            # when body has .sb-pin-enabled and header lacks .sb-unpinned, apply position: sticky, top: 0, z-index: 20
+            # when header has .sb-stuck, render subtle floating bottom shadow (0 3px 10px rgba(0,0,0,0.10) light / rgba(0,0,0,0.35) dark) and square top corners (border-radius: 0)
+            # on compact viewports (max-height: 460px or max-width: 480px), tighten stuck header padding to 6px 10px so cards keep vertical room
             ".sb-sentence-head{display:flex;align-items:flex-start;gap:8px;padding-bottom:8px;"
             "border-bottom:1px solid var(--border);margin-bottom:8px;}"
             ".sb-badge{font-size:calc(1em * var(--sb-meta-scale));font-weight:600;color:var(--accent);flex:0 0 auto;}"
@@ -1084,6 +1098,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "cursor:pointer;padding:2px 7px;border-radius:4px;font-size:calc(0.85em * var(--sb-meta-scale));"
             "font-weight:600;white-space:nowrap;transition:border-color 0.12s,color 0.12s,background 0.12s;}"
             ".sb-conj-btn:hover{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,0.08);}"
+            # set body class to "sb-pin-enabled" when globalconfig.get("sentencebreakdown_pin_header", True) is true, else empty
             '</style></head><body tabindex="-1">'
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
@@ -1107,7 +1122,9 @@ class SentenceBreakdownWindow(closeashidewindow):
             "var root=document.documentElement;"
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
-            "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
+            "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});"
+            # call _sbScheduleStickyUpdate() so font-size changes re-check the header-to-viewport height ratio
+            "}"
             "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCardSel=null,_sbCardDrag=null,_sbCombined='';"
             "var _sbDragPt=null,_sbAutoScrollRaf=0,_sbAutoScrollLastTs=0;"
             "var _SB_SCROLL_EDGE=56,_SB_SCROLL_MIN=4,_SB_SCROLL_MAX=22;"
@@ -1259,13 +1276,12 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
             "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
-            # single-token selection (lo equals hi, "Look Up Word") passes empty sentence '' so Ichimoe Sentence Context
-            # looks up the specific token instead of expanding to an enclosing compound card
-            # multi-token drag (lo < hi, "Look Up Sentence") keeps full sentence context from .sb-sentence[data-sidx] when sc starts with 's-'
-            # initialize sent to ''
-            # if lo is less than hi and sc starts with 's-'
-            # query .sb-sentence[data-sidx="<sc.slice(2)>"] and set sent to its dataset.sentence if present
-            # call sbLookup with _sbCombined, sent, singleProto when lo equals hi else '', and 'token' when lo equals hi else 'phrase'
+            # Omit sentence context on single-token clicks so Ichimoe Sentence Context resolves the individual token
+            "var sent='';"
+            "if(lo<hi&&sc.indexOf('s-')===0){"
+            "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sc.slice(2)+'\"]');"
+            "if(sec&&sec.dataset.sentence)sent=sec.dataset.sentence;}"
+            "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');"
             "}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
@@ -1364,5 +1380,32 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(!sel&&_sbCombined){e.preventDefault();"
             "if(e.clipboardData&&e.clipboardData.setData){try{e.clipboardData.setData('text/plain',_sbCombined);}catch(err){}}"
             "sbCopyText(_sbCombined);}});"
+            # sticky sentence header controller: handles tight-window unpinning, short-section unpinning, and floating .sb-stuck state
+            # declare _sbStickyRaf = 0
+            # define sbSetPinHeader(enabled):
+                # toggle class 'sb-pin-enabled' on document.body based on !!enabled
+                # call _sbUpdateStickyHeaders() immediately
+            # define _sbUpdateStickyHeaders():
+                # clear _sbStickyRaf = 0
+                # read pinOn = document.body.classList.contains('sb-pin-enabled')
+                # read vh = window.innerHeight || 0
+                # query all '.sb-sentence' sections
+                # for each section sec:
+                    # find its direct '.sb-sentence-head' child; if missing, continue
+                    # if not pinOn or vh < 220:
+                        # add 'sb-unpinned' and remove 'sb-stuck' on head, then continue
+                    # measure headH = head.offsetHeight and secH = sec.offsetHeight
+                    # unpin if header is too tall for tight viewport (headH > vh * 0.35)
+                    # unpin if section is too short to benefit from pinning (secH <= headH + 120 or secH <= vh * 0.55)
+                    # if either unpin guard triggers:
+                        # add 'sb-unpinned' and remove 'sb-stuck' on head, then continue
+                    # otherwise remove 'sb-unpinned' on head
+                    # read secRect = sec.getBoundingClientRect() and headRect = head.getBoundingClientRect()
+                    # mark head 'sb-stuck' when secRect.top < -1 and headRect.top <= 1 and secRect.bottom > headRect.bottom + 2
+                    # otherwise remove 'sb-stuck'
+            # define _sbScheduleStickyUpdate():
+                # if _sbStickyRaf is 0, schedule _sbUpdateStickyHeaders via requestAnimationFrame
+            # attach passive 'scroll' and 'resize' listeners on window calling _sbScheduleStickyUpdate
+            # run _sbUpdateStickyHeaders() once on initial script execution
             "</script></body></html>"
         )
