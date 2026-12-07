@@ -114,6 +114,15 @@ class SentenceBreakdownFontDialog(LDialog):
         form.setContentsMargins(12, 12, 12, 12)
         form.setSpacing(8)
 
+        token_mode_sw = getsimpleswitch(
+            globalconfig,
+            "sentencebreakdown_token_mode",
+            default=False,
+            callback=parent._on_token_mode_changed,
+            parent=self,
+        )
+        form.addRow("Vertical token cards (beta)", token_mode_sw)
+
         widgets = {}
         for cfg_key, label, _css_var, is_px, default, mini, maxi, step in _FONT_PREFS:
             spin = getspinbox(
@@ -168,6 +177,7 @@ _STRIP_FONT_CTL_RE = re.compile(
 class SentenceBreakdownWindow(closeashidewindow):
     getnewsentencesignal = pyqtSignal(str)
     _progress_signal = pyqtSignal(int, object, str)
+    _conjugate_signal = pyqtSignal(str, str, str, str)
 
     def __init__(self, parent):
         super().__init__(
@@ -196,9 +206,14 @@ class SentenceBreakdownWindow(closeashidewindow):
         self.webview: Optional[auto_select_webview] = None
         # Dedicated secondary "Look Up Sentence" window (independent geometry & dictionary filter from main toolbar searchwordW)
         self._sentence_searchwordW = None
+        # Dedicated standalone "Conjugations" window (closeashidewindow with saved geometry, font controls, Plain/Polite toggle)
+        self._conjugationW = None
 
         self.getnewsentencesignal.connect(self._on_new_hooked_text)
         self._progress_signal.connect(self._on_worker_progress)
+        self._conjugate_signal.connect(
+            self._open_conjugation_window, Qt.ConnectionType.QueuedConnection
+        )
 
     def _ensure_loaded(self):
         if self._loaded:
@@ -273,6 +288,7 @@ class SentenceBreakdownWindow(closeashidewindow):
         self.webview.bind("luna_sb_speak", self._js_speak)
         self.webview.bind("luna_sb_lookup", self._js_lookup)
         self.webview.bind("luna_sb_copy", self._js_copy)
+        self.webview.bind("luna_sb_conjugate", self._js_conjugate)
 
         root_layout.addWidget(topbar)
         root_layout.addWidget(self.webview, 1)
@@ -307,6 +323,40 @@ class SentenceBreakdownWindow(closeashidewindow):
                     win.move(base_sw.pos() + QPoint(40, 40))
                 self._sentence_searchwordW = win
         return self._sentence_searchwordW
+
+    def _get_conjugation_window(self):
+        if self._conjugationW is None:
+            from gui.conjugationwindow import ConjugationWindow
+
+            win = ConjugationWindow(self.parent())
+            if "conjugation_geo" not in globalconfig:
+                win.move(self.pos() + QPoint(40, 40))
+            self._conjugationW = win
+        return self._conjugationW
+
+    def _js_conjugate(
+        self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
+    ):
+        if not lemma:
+            return
+        # Route via QueuedConnection so ConjugationWindow creation and WebView2 setHtml
+        # never run synchronously inside SentenceBreakdownWindow's JS callback stack
+        self._conjugate_signal.emit(lemma, reading or "", word_class or "", gloss or "")
+
+    def _open_conjugation_window(
+        self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
+    ):
+        if not lemma:
+            return
+        win = self._get_conjugation_window()
+        if win is not None:
+            win.show_conjugations(lemma, reading, word_class, gloss)
+
+    def _on_token_mode_changed(self, *_args):
+        if self._current_text:
+            self._start_analysis(self._current_text)
+        elif self._loaded:
+            self._safe_set_html(self._render_document_html())
 
     def _js_lookup(
         self,
@@ -417,15 +467,24 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._status_code = "loading"
 
         # Tokenize synchronously on the main thread because NativeUtils.mecab is not thread-safe
-        precomputed = build_local_preview(text)
+        token_mode = bool(globalconfig.get("sentencebreakdown_token_mode", False))
+        precomputed = build_local_preview(text, token_mode=token_mode)
         self._breakdowns = precomputed[0]
         if self.status_label is not None:
-            total = sum(len(sb.blocks) for sb in self._breakdowns)
-            self.status_label.setText(
-                "Analyzing... (0 / {} blocks)".format(total)
-                if total
-                else "Analyzing..."
-            )
+            if token_mode:
+                total_sents = len(self._breakdowns)
+                self.status_label.setText(
+                    "Analyzing... (0 / {} sentences)".format(total_sents)
+                    if total_sents
+                    else "Analyzing..."
+                )
+            else:
+                total = sum(len(sb.blocks) for sb in self._breakdowns)
+                self.status_label.setText(
+                    "Analyzing... (0 / {} blocks)".format(total)
+                    if total
+                    else "Analyzing..."
+                )
         self._safe_set_html(self._render_document_html())
 
         def _worker():
@@ -437,6 +496,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                         gen_id, bds, stage
                     ),
                     precomputed=precomputed,
+                    token_mode=token_mode,
                 )
             except Exception:
                 print_exc()
@@ -453,19 +513,45 @@ class SentenceBreakdownWindow(closeashidewindow):
         self._breakdowns = breakdowns
         self._status_code = stage
 
+        token_mode = bool(globalconfig.get("sentencebreakdown_token_mode", False))
         total_sents = len(breakdowns)
         total_blocks = sum(len(sb.blocks) for sb in breakdowns)
         done_blocks = sum(1 for sb in breakdowns for b in sb.blocks if not b.loading)
 
         if self.status_label is not None:
             if stage in ("loading", "progress"):
-                self.status_label.setText(
-                    "Analyzing... ({} / {} blocks)".format(done_blocks, total_blocks)
-                )
+                if token_mode:
+                    done_sents = sum(
+                        1
+                        for sb in breakdowns
+                        if sb.token_cards
+                        and all(not tc.loading for tc in sb.token_cards)
+                    )
+                    self.status_label.setText(
+                        "Analyzing... ({} / {} sentences)".format(
+                            done_sents, total_sents
+                        )
+                    )
+                else:
+                    self.status_label.setText(
+                        "Analyzing... ({} / {} blocks)".format(
+                            done_blocks, total_blocks
+                        )
+                    )
             elif stage == "done":
-                self.status_label.setText(
-                    "Ready — {} sentences, {} blocks".format(total_sents, total_blocks)
-                )
+                if token_mode:
+                    total_tokens = sum(len(sb.token_cards) for sb in breakdowns)
+                    self.status_label.setText(
+                        "Ready — {} sentences, {} tokens".format(
+                            total_sents, total_tokens
+                        )
+                    )
+                else:
+                    self.status_label.setText(
+                        "Ready — {} sentences, {} blocks".format(
+                            total_sents, total_blocks
+                        )
+                    )
             elif stage == "missing_selfbuild":
                 self.status_label.setText(
                     "selfbuild_cishu.py not found (showing UniDic-MeCab blocks only)"
@@ -512,8 +598,63 @@ class SentenceBreakdownWindow(closeashidewindow):
                 return "Kuru verb"
         return ""
 
+    @staticmethod
+    def _map_sentence_tokens_to_cards(sentence: str, tokens, token_cards):
+        if not sentence or not tokens or not token_cards:
+            return {}, {}
+
+        tok_spans = []
+        cursor = 0
+        for t_idx, tok in enumerate(tokens):
+            word = getattr(tok, "word", "") or ""
+            if not word:
+                continue
+            pos = sentence.find(word, cursor)
+            if pos < 0:
+                pos = cursor
+            end = pos + len(word)
+            cursor = end
+            if not (tok.isdeli or tok.isshit or not word.strip()):
+                tok_spans.append((t_idx, pos, end))
+
+        card_spans = []
+        cursor = 0
+        for c_idx, tc in enumerate(token_cards):
+            surf = getattr(tc, "surface", "") or ""
+            if not surf:
+                continue
+            pos = sentence.find(surf, cursor)
+            if pos < 0:
+                pos = cursor
+            end = pos + len(surf)
+            cursor = end
+            card_spans.append((c_idx, pos, end))
+
+        tok_to_card = {}
+        card_to_toks = {}
+        for t_idx, ts, te in tok_spans:
+            best_c = None
+            best_ov = 0
+            for c_idx, cs, ce in card_spans:
+                ov = min(te, ce) - max(ts, cs)
+                if ov > 0:
+                    card_to_toks.setdefault(c_idx, []).append(t_idx)
+                    if ov > best_ov:
+                        best_ov = ov
+                        best_c = c_idx
+            if best_c is not None:
+                tok_to_card[t_idx] = best_c
+
+        return tok_to_card, card_to_toks
+
     def _render_tokens_html(
-        self, tokens, sentence: str, fallback_html: str, scope_id: str = ""
+        self,
+        tokens,
+        sentence: str,
+        fallback_html: str,
+        scope_id: str = "",
+        card_map: Optional[dict] = None,
+        s_idx: Optional[int] = None,
     ) -> str:
         if not tokens:
             return fallback_html
@@ -560,16 +701,40 @@ class SentenceBreakdownWindow(closeashidewindow):
                         disp=disp,
                     )
                 )
+                linked_cidx = (
+                    card_map.get(t_idx)
+                    if (card_map is not None and s_idx is not None)
+                    else None
+                )
+                if linked_cidx is not None:
+                    cidx_attr = ' data-cidx="{}"'.format(linked_cidx)
+                    hover_attrs = (
+                        "onmouseenter=\"sbTokRangeEnter('{sc}',{ti});sbLinkHoverTok({si},{ci})\" "
+                        'onmouseleave="sbLinkClear()"'
+                    ).format(sc=scope_attr, ti=t_idx, si=s_idx, ci=linked_cidx)
+                else:
+                    cidx_attr = ""
+                    hover_attrs = (
+                        "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\"".format(
+                            sc=scope_attr, ti=t_idx
+                        )
+                    )
                 out.append(
-                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}" '
-                    "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\">"
+                    '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}"{cidx} '
+                    "{hover}>"
                     "{tok}"
                     '<span class="sb-tok-bar" role="button" tabindex="-1" '
                     "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
                     'onclick="event.stopPropagation()" '
                     'title="Click for single word, drag for range, or drag endpoints to adjust"></span>'
                     "</span>".format(
-                        sc=scope_attr, ti=t_idx, w=word_attr, p=proto_attr, tok=tok_span
+                        sc=scope_attr,
+                        ti=t_idx,
+                        w=word_attr,
+                        p=proto_attr,
+                        cidx=cidx_attr,
+                        hover=hover_attrs,
+                        tok=tok_span,
                     )
                 )
             else:
@@ -585,6 +750,113 @@ class SentenceBreakdownWindow(closeashidewindow):
                     )
                 )
         return "".join(out)
+
+    def _render_token_cards_html(
+        self,
+        s_idx: int,
+        sb: SentenceBreakdown,
+        card_to_toks: Optional[dict] = None,
+    ) -> str:
+        sent_attr = html.escape(sb.sentence, quote=True)
+        if not sb.token_cards:
+            return (
+                '<div class="sb-tcards" data-sidx="{sidx}" data-sentence="{s}">'
+                '<div class="sb-muted">No tokens</div>'
+                "</div>"
+            ).format(sidx=s_idx, s=sent_attr)
+
+        cards_html: List[str] = []
+        for c_idx, tc in enumerate(sb.token_cards):
+            surf = tc.surface or ""
+            surf_disp = tc.ruby_html or html.escape(surf)
+            proto = tc.prototype or surf
+            surf_attr = html.escape(surf, quote=True)
+            proto_attr = html.escape(proto, quote=True)
+            tidxs = (card_to_toks or {}).get(c_idx, ())
+            tidxs_attr = ",".join(str(i) for i in tidxs)
+
+            pill_html = (
+                '<span class="sb-pos-pill">{}</span>'.format(html.escape(tc.pos_label))
+                if tc.pos_label
+                else ""
+            )
+
+            if tc.gloss:
+                gloss_html = '<div class="sb-tcard-gloss">{}</div>'.format(
+                    html.escape(tc.gloss)
+                )
+            elif tc.loading:
+                gloss_html = '<div class="sb-muted">Loading...</div>'
+            else:
+                gloss_html = '<div class="sb-muted">&mdash;</div>'
+
+            form_html = (
+                '<div class="sb-tcard-form">{}</div>'.format(html.escape(tc.form_chain))
+                if tc.form_chain
+                else ""
+            )
+
+            conj_btn = ""
+            if tc.conjugatable:
+                conj_tip = (
+                    "Show conjugations ({})".format(tc.verb_class)
+                    if tc.verb_class
+                    else "Show conjugations"
+                )
+                conj_btn = (
+                    '<button class="sb-btn sb-conj-btn" type="button" '
+                    'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
+                    'onclick="event.stopPropagation();sbConjugate(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss)" '
+                    'title="{tip}">&#128203;</button>'
+                ).format(
+                    lemma=proto_attr,
+                    rd=html.escape(tc.reading or "", quote=True),
+                    wc=html.escape(tc.verb_class or "", quote=True),
+                    gl=html.escape(tc.gloss or "", quote=True),
+                    tip=html.escape(conj_tip, quote=True),
+                )
+
+            cards_html.append(
+                '<div class="sb-tcard" data-sidx="{sidx}" data-cidx="{cidx}" '
+                'data-word="{w}" data-proto="{p}" data-tidxs="{tidxs}" '
+                'onmousedown="sbCardRangeDown(event,{sidx},{cidx})" '
+                'onmouseenter="sbCardRangeEnter({sidx},{cidx});sbLinkHoverCard({sidx},{cidx})" '
+                'onmouseleave="sbLinkClear()">'
+                '<div class="sb-tcard-left">'
+                '<span class="sb-tcard-surf">{disp}<span class="sb-tcard-bar"></span></span>'
+                "{pill}"
+                "</div>"
+                '<div class="sb-tcard-right">{gloss}{form}</div>'
+                '<div class="sb-actions">'
+                '<button class="sb-btn" type="button" data-text="{w}" '
+                'onclick="event.stopPropagation();sbCopyCard({sidx},{cidx},this.dataset.text)" '
+                'title="Copy token (or selected range)">&#9986;</button>'
+                '<button class="sb-btn" type="button" data-text="{w}" '
+                'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" '
+                'title="Speak token">&#128266;</button>'
+                '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" data-proto="{p}" '
+                "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,this.dataset.sentence,this.dataset.proto,'token')\" "
+                'title="Look up token in sentence">&#128214;</button>'
+                "{conj}"
+                "</div>"
+                "</div>".format(
+                    sidx=s_idx,
+                    cidx=c_idx,
+                    w=surf_attr,
+                    p=proto_attr,
+                    tidxs=tidxs_attr,
+                    disp=surf_disp,
+                    pill=pill_html,
+                    gloss=gloss_html,
+                    form=form_html,
+                    s=sent_attr,
+                    conj=conj_btn,
+                )
+            )
+
+        return '<div class="sb-tcards" data-sidx="{sidx}" data-sentence="{s}">{cards}</div>'.format(
+            sidx=s_idx, s=sent_attr, cards="".join(cards_html)
+        )
 
     def _render_document_html(self) -> str:
         vars_css = ";".join(
@@ -623,6 +895,47 @@ class SentenceBreakdownWindow(closeashidewindow):
                     scope_id=sent_scope,
                 )
                 sent_attr = html.escape(sb.sentence, quote=True)
+                if globalconfig.get("sentencebreakdown_token_mode", False):
+                    tok_to_card, card_to_toks = self._map_sentence_tokens_to_cards(
+                        sb.sentence, sb.tokens, sb.token_cards
+                    )
+                    sent_disp = self._render_tokens_html(
+                        sb.tokens,
+                        sb.sentence,
+                        sb.ruby_html or html.escape(sb.sentence),
+                        scope_id=sent_scope,
+                        card_map=tok_to_card,
+                        s_idx=s_idx,
+                    )
+                    parts.append(
+                        '<section class="sb-sentence" data-sidx="{sidx}" data-sentence="{s}">'
+                        '<header class="sb-sentence-head">'
+                        '<span class="sb-badge">#{idx}</span>'
+                        '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\');sbLinkClear()">{disp}</span>'
+                        '<div class="sb-actions">'
+                        '<button class="sb-btn" type="button" data-text="{s}" '
+                        "onclick=\"event.stopPropagation();sbCopyScope('{sscope}',this.dataset.text)\" "
+                        'title="Copy selected range (or full sentence)">&#9986;</button>'
+                        '<button class="sb-btn" type="button" data-text="{s}" '
+                        'onclick="sbSpeak(this.dataset.text)" title="Speak sentence">&#128266;</button>'
+                        '<button class="sb-btn" type="button" data-word="{s}" data-sentence="{s}" '
+                        "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'','phrase')\" "
+                        'title="Look up full sentence">&#128214;</button>'
+                        "</div>"
+                        "</header>"
+                        "{tcards}"
+                        "</section>".format(
+                            sidx=s_idx,
+                            sscope=sent_scope,
+                            idx=s_idx + 1,
+                            disp=sent_disp,
+                            s=sent_attr,
+                            tcards=self._render_token_cards_html(
+                                s_idx, sb, card_to_toks=card_to_toks
+                            ),
+                        )
+                    )
+                    continue
                 block_cards: List[str] = []
                 for b_idx, block in enumerate(sb.blocks):
                     blk_scope = "b-{}-{}".format(s_idx, b_idx)
@@ -773,6 +1086,36 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tok-wrap.sb-tok-preview .sb-tok{background:rgba(59,130,246,0.08);}"
             ".sb-tok-wrap.sb-tok-preview .sb-tok-bar::after{"
             "background:rgba(59,130,246,0.55);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.5));}"
+            ".sb-tcards{display:flex;flex-direction:column;gap:6px;}"
+            ".sb-tcard{display:flex;align-items:flex-start;gap:10px;background:var(--block);"
+            "border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:6px;"
+            "padding:7px 10px;cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
+            ".sb-tcard:hover,.sb-tcard.sb-tcard-linked{"
+            "background:rgba(59,130,246,0.06);border-color:rgba(59,130,246,0.55);}"
+            ".sb-tcard.sb-range-selected{"
+            "border-color:var(--accent);background:rgba(59,130,246,0.11);}"
+            ".sb-tcard.sb-range-edge{cursor:ns-resize;}"
+            ".sb-tcard-left{flex:0 0 auto;min-width:115px;max-width:38%;"
+            "display:flex;flex-direction:column;align-items:flex-start;gap:4px;}"
+            ".sb-tcard-surf{display:inline-block;position:relative;font-weight:700;"
+            "font-size:calc(1em * var(--sb-block-scale));padding-bottom:var(--sb-tokbar-h,9px);}"
+            ".sb-tcard-bar{position:absolute;left:0;right:0;bottom:0;"
+            "height:var(--sb-tokbar-h,9px);border-radius:2px;pointer-events:none;}"
+            ".sb-tcard-bar::after{content:'';position:absolute;left:0;right:0;top:50%;"
+            "transform:translateY(-50%);height:max(2px,calc(var(--sb-tokbar-h,9px) * 0.35));"
+            "border-radius:2px;background:var(--tokbar-idle);transition:background 0.1s,height 0.1s;}"
+            ".sb-tcard:hover .sb-tcard-bar::after,.sb-tcard.sb-tcard-linked .sb-tcard-bar::after,"
+            ".sb-tcard.sb-range-selected .sb-tcard-bar::after{"
+            "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
+            ".sb-pos-pill{display:inline-block;padding:1px 6px;border-radius:4px;"
+            "font-size:calc(0.82em * var(--sb-meta-scale));font-weight:600;"
+            "color:#ffffff;background:var(--accent);line-height:1.35;}"
+            ".sb-tcard-right{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px;padding-top:1px;}"
+            ".sb-tcard-gloss{font-size:calc(var(--sb-fs) * var(--sb-cishu-scale));color:var(--fg);}"
+            ".sb-tcard-form{font-size:calc(0.92em * var(--sb-meta-scale));color:var(--muted);}"
+            ".sb-tok-wrap.sb-tok-linked .sb-tok{color:var(--accent);background:rgba(59,130,246,0.14);}"
+            ".sb-tok-wrap.sb-tok-linked .sb-tok-bar::after{"
+            "background:var(--accent);height:max(3px,calc(var(--sb-tokbar-h,9px) * 0.6));}"
             "</style></head><body>"
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
@@ -782,12 +1125,15 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbLookup(w,s,p,tgt){if(!w)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_lookup)window.LUNAJSObject.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');"
             "else if(window.luna_sb_lookup)window.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');}"
+            "function sbConjugate(lemma,rd,wc,gl){if(!lemma)return;"
+            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_conjugate)window.LUNAJSObject.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');"
+            "else if(window.luna_sb_conjugate)window.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');}"
             "function sbApplyFontPrefs(varsMap){"
             "var root=document.documentElement;"
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});}"
-            "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCombined='';"
+            "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCardSel=null,_sbCardDrag=null,_sbCombined='';"
             "var _sbDragPt=null,_sbAutoScrollRaf=0,_sbAutoScrollLastTs=0;"
             "var _SB_SCROLL_EDGE=56,_SB_SCROLL_MIN=4,_SB_SCROLL_MAX=22;"
             "function _sbStopAutoScroll(){"
@@ -812,6 +1158,25 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(py<blocks[0].getBoundingClientRect().top){sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blocks[0].dataset.bidx,10));return;}"
             "if(py>blocks[blocks.length-1].getBoundingClientRect().bottom){sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(blocks[blocks.length-1].dataset.bidx,10));return;}"
             "if(best)sbBlockRangeEnter(_sbBlockDrag.sIdx,parseInt(best.dataset.bidx,10));}"
+            "function _sbSyncCardDragAtPointer(){"
+            "if(!_sbCardDrag||!_sbDragPt)return;"
+            "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
+            "var cx=Math.max(0,Math.min(maxX,_sbDragPt.x)),cy=Math.max(0,Math.min(maxY,_sbDragPt.y));"
+            "var hit=document.elementFromPoint(cx,cy);"
+            "var crd=hit&&hit.closest?hit.closest('.sb-tcard'):null;"
+            "if(crd&&parseInt(crd.dataset.sidx,10)===_sbCardDrag.sIdx){"
+            "sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(crd.dataset.cidx,10));return;}"
+            "var cards=_sbCards(_sbCardDrag.sIdx);"
+            "if(!cards.length)return;"
+            "var py=_sbDragPt.y,best=null,bestDist=Infinity;"
+            "for(var i=0;i<cards.length;i++){"
+            "var r=cards[i].getBoundingClientRect();"
+            "if(py>=r.top&&py<=r.bottom){sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(cards[i].dataset.cidx,10));return;}"
+            "var d=Math.abs(py-(r.top+r.bottom)/2);"
+            "if(d<bestDist){bestDist=d;best=cards[i];}}"
+            "if(py<cards[0].getBoundingClientRect().top){sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(cards[0].dataset.cidx,10));return;}"
+            "if(py>cards[cards.length-1].getBoundingClientRect().bottom){sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(cards[cards.length-1].dataset.cidx,10));return;}"
+            "if(best)sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(best.dataset.cidx,10));}"
             "function _sbComputeAutoScrollDelta(clientY,dtMs){"
             "var ih=window.innerHeight||0;"
             "var topDepth=_SB_SCROLL_EDGE-clientY,botDepth=clientY-(ih-_SB_SCROLL_EDGE);"
@@ -825,28 +1190,29 @@ class SentenceBreakdownWindow(closeashidewindow):
             "return dir*speed*(dt/16.67);}"
             "function _sbAutoScrollStep(now){"
             "_sbAutoScrollRaf=0;"
-            "if(!_sbBlockDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "if((!_sbBlockDrag&&!_sbCardDrag)||!_sbDragPt){_sbStopAutoScroll();return;}"
             "var dtMs=_sbAutoScrollLastTs?(now-_sbAutoScrollLastTs):16.67;"
             "_sbAutoScrollLastTs=now;"
             "var delta=_sbComputeAutoScrollDelta(_sbDragPt.y,dtMs);"
             "if(!delta){_sbStopAutoScroll();return;}"
             "var beforeY=window.scrollY;"
             "window.scrollBy(0,delta);"
-            "if(window.scrollY!==beforeY)_sbSyncBlockDragAtPointer();"
+            "if(window.scrollY!==beforeY){if(_sbBlockDrag)_sbSyncBlockDragAtPointer();if(_sbCardDrag)_sbSyncCardDragAtPointer();}"
             "_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}"
             "function _sbUpdateAutoScroll(){"
-            "if(!_sbBlockDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "if((!_sbBlockDrag&&!_sbCardDrag)||!_sbDragPt){_sbStopAutoScroll();return;}"
             "var y=_sbDragPt.y,ih=window.innerHeight||0;"
             "if(y<_SB_SCROLL_EDGE||y>ih-_SB_SCROLL_EDGE){"
             "if(!_sbAutoScrollRaf){_sbAutoScrollLastTs=0;_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}}"
             "else{_sbStopAutoScroll();}}"
             "function _sbBlocks(sIdx){return document.querySelectorAll('.sb-block[data-sidx=\"'+sIdx+'\"]');}"
+            "function _sbCards(sIdx){return document.querySelectorAll('.sb-tcard[data-sidx=\"'+sIdx+'\"]');}"
             "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
-            "function _sbClearClasses(){document.querySelectorAll('.sb-block').forEach(function(el){"
-            "el.classList.remove('sb-range-selected','sb-range-edge');});"
+            "function _sbClearClasses(){document.querySelectorAll('.sb-block,.sb-tcard').forEach(function(el){"
+            "el.classList.remove('sb-range-selected','sb-range-edge','sb-tcard-linked');});"
             "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
-            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
-            "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
+            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge','sb-tok-linked');});}"
+            "function sbRangeClear(){_sbStopAutoScroll();_sbDragPt=null;_sbBlockSel=null;_sbBlockDrag=null;_sbTokSel=null;_sbTokDrag=null;_sbCardSel=null;_sbCardDrag=null;_sbCombined='';document.body.classList.remove('sb-dragging');_sbClearClasses();}"
             "function sbCopyText(t){if(!t)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
             "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
@@ -855,10 +1221,71 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
             "function sbCopyScope(sc,fullText){"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbCombined){sbCopyText(_sbCombined);return;}"
+            "if(_sbCardSel&&_sbCombined&&sc.indexOf('s-')===0){"
+            "var si=parseInt(sc.slice(2),10);"
+            "if(si===_sbCardSel.sIdx){sbCopyText(_sbCombined);return;}}"
             "if(_sbBlockSel&&_sbCombined&&sc.indexOf('b-')===0){"
             "var p=sc.split('-'),si=parseInt(p[1],10),bi=parseInt(p[2],10);"
             "if(si===_sbBlockSel.sIdx&&bi>=_sbBlockSel.lo&&bi<=_sbBlockSel.hi){sbCopyText(_sbCombined);return;}}"
             "sbRangeClear();sbCopyText(fullText);}"
+            "function sbCopyCard(sIdx,cIdx,surface){"
+            "if(_sbCardSel&&_sbCardSel.sIdx===sIdx&&cIdx>=_sbCardSel.lo&&cIdx<=_sbCardSel.hi&&_sbCombined){"
+            "sbCopyText(_sbCombined);return;}"
+            "sbCopyText(surface);}"
+            "function _sbHighlightLinkedToksForCards(sIdx,lo,hi){"
+            "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
+            "if(i>=lo&&i<=hi&&el.dataset.tidxs){"
+            "el.dataset.tidxs.split(',').forEach(function(ti){if(!ti)return;"
+            "var t=document.querySelector('.sb-tok-wrap[data-scope=\"s-'+sIdx+'\"][data-tidx=\"'+ti+'\"]');"
+            "if(t)t.classList.add('sb-tok-linked');});}});}"
+            "function sbLinkClear(){"
+            "document.querySelectorAll('.sb-tok-wrap.sb-tok-linked').forEach(function(el){el.classList.remove('sb-tok-linked');});"
+            "document.querySelectorAll('.sb-tcard.sb-tcard-linked').forEach(function(el){el.classList.remove('sb-tcard-linked');});"
+            "if(_sbCardSel){_sbHighlightLinkedToksForCards(_sbCardSel.sIdx,_sbCardSel.lo,_sbCardSel.hi);}}"
+            "function sbLinkHoverCard(sIdx,cIdx){"
+            "sbLinkClear();"
+            "var card=document.querySelector('.sb-tcard[data-sidx=\"'+sIdx+'\"][data-cidx=\"'+cIdx+'\"]');"
+            "if(!card||!card.dataset.tidxs)return;"
+            "card.dataset.tidxs.split(',').forEach(function(ti){if(!ti)return;"
+            "var t=document.querySelector('.sb-tok-wrap[data-scope=\"s-'+sIdx+'\"][data-tidx=\"'+ti+'\"]');"
+            "if(t)t.classList.add('sb-tok-linked');});}"
+            "function sbLinkHoverTok(sIdx,cIdx){"
+            "sbLinkClear();"
+            "var card=document.querySelector('.sb-tcard[data-sidx=\"'+sIdx+'\"][data-cidx=\"'+cIdx+'\"]');"
+            "if(card)card.classList.add('sb-tcard-linked');}"
+            "function _sbPaintCardRange(sIdx,lo,hi){"
+            "_sbClearClasses();"
+            "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
+            "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');"
+            "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-range-edge');}});"
+            "_sbHighlightLinkedToksForCards(sIdx,lo,hi);}"
+            "function _sbCommitCardSelection(sIdx,lo,hi){"
+            "_sbTokDrag=null;_sbTokSel=null;_sbBlockDrag=null;_sbBlockSel=null;_sbCardSel={sIdx:sIdx,lo:lo,hi:hi};"
+            "_sbPaintCardRange(sIdx,lo,hi);"
+            "var parts=[],singleProto='';"
+            "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
+            "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
+            "if(lo===hi)singleProto=el.dataset.proto||'';}});"
+            "_sbCombined=parts.join('');"
+            "var wrap=document.querySelector('.sb-tcards[data-sidx=\"'+sIdx+'\"]');"
+            "var sent=(wrap&&wrap.dataset.sentence)?wrap.dataset.sentence:'';"
+            "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
+            "function sbCardRangeEnter(sIdx,cIdx){if(!_sbCardDrag||_sbCardDrag.sIdx!==sIdx)return;"
+            "if(cIdx!==_sbCardDrag.end){_sbCardDrag.moved=true;_sbCardDrag.end=cIdx;"
+            "var lo=Math.min(_sbCardDrag.anchor,cIdx),hi=Math.max(_sbCardDrag.anchor,cIdx);"
+            "_sbPaintCardRange(sIdx,lo,hi);}}"
+            "function sbCardRangeDown(ev,sIdx,cIdx){"
+            "if(ev.button!==0)return;"
+            "if(ev.target&&ev.target.closest('.sb-conj-btn,button,a'))return;"
+            "ev.preventDefault();ev.stopPropagation();"
+            "document.body.classList.add('sb-dragging');"
+            "_sbDragPt={x:ev.clientX,y:ev.clientY};"
+            "if(_sbCardSel&&_sbCardSel.sIdx===sIdx&&_sbCardSel.lo<_sbCardSel.hi&&(cIdx===_sbCardSel.lo||cIdx===_sbCardSel.hi)){"
+            "var opp=(cIdx===_sbCardSel.lo)?_sbCardSel.hi:_sbCardSel.lo;"
+            "_sbCardDrag={sIdx:sIdx,anchor:opp,end:cIdx,moved:false,isResize:true};return;}"
+            "_sbTokDrag=null;_sbTokSel=null;_sbBlockDrag=null;_sbBlockSel=null;_sbCardSel=null;"
+            "_sbCardDrag={sIdx:sIdx,anchor:cIdx,end:cIdx,moved:false,isResize:false};"
+            "_sbPaintCardRange(sIdx,cIdx,cIdx);}"
             "function _sbPaintTokRange(sc,lo,hi){"
             "_sbClearClasses();"
             "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
@@ -866,14 +1293,18 @@ class SentenceBreakdownWindow(closeashidewindow):
             "el.classList.add('sb-tok-selected');"
             "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-tok-edge');}});}"
             "function _sbCommitTokSelection(sc,lo,hi){"
-            "_sbBlockDrag=null;_sbBlockSel=null;_sbTokSel={sc:sc,lo:lo,hi:hi};"
+            "_sbBlockDrag=null;_sbBlockSel=null;_sbCardDrag=null;_sbCardSel=null;_sbTokSel={sc:sc,lo:lo,hi:hi};"
             "_sbPaintTokRange(sc,lo,hi);"
             "var parts=[],singleProto='';"
             "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
             "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
             "if(lo===hi)singleProto=el.dataset.proto||'';}});"
             "_sbCombined=parts.join('');"
-            "sbLookup(_sbCombined,'',lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
+            "var sent='';"
+            "if(sc.indexOf('s-')===0){"
+            "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sc.slice(2)+'\"]');"
+            "if(sec&&sec.dataset.sentence)sent=sec.dataset.sentence;}"
+            "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
             "function sbTokRangeLeave(sc){}"
             "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
             "if(tIdx!==_sbTokDrag.end){_sbTokDrag.moved=true;_sbTokDrag.end=tIdx;"
@@ -935,21 +1366,27 @@ class SentenceBreakdownWindow(closeashidewindow):
             "return;}"
             "var lo=Math.min(d.anchor,d.end),hi=Math.max(d.anchor,d.end);"
             "_sbCommitTokSelection(d.sc,lo,hi);return;}"
+            "if(_sbCardDrag){var c=_sbCardDrag;_sbCardDrag=null;"
+            "if(c.isResize&&!c.moved){_sbCommitCardSelection(c.sIdx,c.end,c.end);return;}"
+            "var clo=Math.min(c.anchor,c.end),chi=Math.max(c.anchor,c.end);"
+            "_sbCommitCardSelection(c.sIdx,clo,chi);return;}"
             "if(_sbBlockDrag){var b=_sbBlockDrag;_sbBlockDrag=null;"
             "if(b.isResize&&!b.moved){_sbCommitBlockSelection(b.sIdx,b.end,b.end);return;}"
             "var blo=Math.min(b.anchor,b.end),bhi=Math.max(b.anchor,b.end);"
             "_sbCommitBlockSelection(b.sIdx,blo,bhi);}}"
             "window.addEventListener('mousemove',function(ev){"
-            "if(!_sbBlockDrag&&!_sbTokDrag)return;"
+            "if(!_sbBlockDrag&&!_sbTokDrag&&!_sbCardDrag)return;"
             "if((ev.buttons&1)===0){_sbFinishDrag();return;}"
-            "if(_sbBlockDrag){"
+            "if(_sbBlockDrag||_sbCardDrag){"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
-            "_sbSyncBlockDragAtPointer();"
+            "if(_sbBlockDrag)_sbSyncBlockDragAtPointer();"
+            "if(_sbCardDrag)_sbSyncCardDragAtPointer();"
             "_sbUpdateAutoScroll();}});"
             "window.addEventListener('scroll',function(){"
-            "if(_sbBlockDrag)_sbSyncBlockDragAtPointer();},{passive:true});"
+            "if(_sbBlockDrag)_sbSyncBlockDragAtPointer();"
+            "if(_sbCardDrag)_sbSyncCardDragAtPointer();},{passive:true});"
             "document.addEventListener('dragstart',function(ev){"
-            "if(_sbBlockDrag||_sbTokDrag)ev.preventDefault();});"
+            "if(_sbBlockDrag||_sbTokDrag||_sbCardDrag)ev.preventDefault();});"
             "window.addEventListener('mouseup',_sbFinishDrag);"
             "window.addEventListener('blur',_sbFinishDrag);"
             "document.addEventListener('keydown',function(e){"
