@@ -111,7 +111,7 @@ _FONT_PREFS = (
 class SentenceBreakdownFontDialog(LDialog):
     def __init__(self, parent: "SentenceBreakdownWindow") -> None:
         super().__init__(parent, Qt.WindowType.WindowCloseButtonHint)
-        # set dialog window title to "Sentence Breakdown Settings"
+        self.setWindowTitle("Sentence Breakdown Settings")
         self.setMinimumWidth(340)
         form = LFormLayout(self)
         form.setContentsMargins(12, 12, 12, 12)
@@ -135,8 +135,14 @@ class SentenceBreakdownFontDialog(LDialog):
         )
         form.addRow("Pin sentence header", pin_header_sw)
 
-        # add "Soft card hover highlight" switch bound to globalconfig key "sentencebreakdown_card_hover" (default True)
-        # wire switch callback to parent._apply_card_hover_pref so hover highlighting toggles live without re-rendering
+        card_hover_sw = getsimpleswitch(
+            globalconfig,
+            "sentencebreakdown_card_hover",
+            default=True,
+            callback=parent._apply_card_hover_pref,
+            parent=self,
+        )
+        form.addRow("Soft card hover highlight", card_hover_sw)
 
         widgets = {}
         for cfg_key, label, _css_var, is_px, default, mini, maxi, step in _FONT_PREFS:
@@ -279,8 +285,13 @@ class SentenceBreakdownWindow(closeashidewindow):
         btn_larger.clicked.connect(lambda: self._adjust_font_size(1))
         bar_layout.addWidget(btn_larger)
 
-        # replace "A" font button with gear icon button ("fa.gear", tooltip "Settings") in topbar
-        # open SentenceBreakdownFontDialog(self) on click and add button to bar_layout in the same slot
+        btn_settings = getIconButton(
+            callback=lambda: SentenceBreakdownFontDialog(self),
+            icon="fa.gear",
+            tips="Settings",
+            parent=topbar,
+        )
+        bar_layout.addWidget(btn_settings)
 
         btn_refresh = getIconButton(
             callback=self._refresh_current,
@@ -510,10 +521,14 @@ class SentenceBreakdownWindow(closeashidewindow):
         )
 
     def _apply_card_hover_pref(self, *_args):
-        # if self.webview is None
-            # return immediately
-        # read bool(globalconfig.get("sentencebreakdown_card_hover", True))
-        # call window.sbSetCardHover(enabled) via self.webview.eval so card hover highlighting toggles live
+        if self.webview is None:
+            return
+        enabled = bool(globalconfig.get("sentencebreakdown_card_hover", True))
+        self.webview.eval(
+            "if(window.sbSetCardHover)sbSetCardHover({});".format(
+                "true" if enabled else "false"
+            )
+        )
 
     def _start_analysis(self, text: str):
         self._ensure_loaded()
@@ -1014,16 +1029,23 @@ class SentenceBreakdownWindow(closeashidewindow):
                     )
                 )
 
+        body_classes = []
+        if globalconfig.get("sentencebreakdown_pin_header", True):
+            body_classes.append("sb-pin-enabled")
+        if globalconfig.get("sentencebreakdown_card_hover", True):
+            body_classes.append("sb-card-hover")
+        body_class_attr = " ".join(body_classes)
+
         return (
             '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
             ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;--block:#fafbfc;"
             "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;--warn-bg:#fff7e6;--warn-bd:#f5c26b;"
-            # define --card-hover-bg as soft cool tint (#eef3fb) over --block (#fafbfc) for gentle navigation tracking
+            "--card-hover-bg:#eef3fb;"
             "--tokbar-idle:#C5E1F7;}"
             "@media (prefers-color-scheme: dark){"
             ":root{--bg:#16181d;--card:#1f232b;--block:#262b35;--fg:#e6eaf0;--muted:#9aa4b2;"
             "--border:#323846;--accent:#60a5fa;--warn-bg:#332814;--warn-bd:#926a1c;"
-            # define --card-hover-bg as soft elevated slate (#2f3644) over --block (#262b35) for clear dark-mode contrast
+            "--card-hover-bg:#2f3644;"
             "--tokbar-idle:rgba(197,225,247,0.45);}}"
             "*{box-sizing:border-box;}"
             # overflow-x: clip (not hidden) preserves CSS position: sticky in Chromium/WebView2
@@ -1050,9 +1072,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-block{background:var(--block);border:1px solid var(--border);"
             "border-left:3px solid var(--accent);border-radius:6px;padding:6px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            # scope classic block hover highlight behind body.sb-card-hover so disabling the setting leaves cards flat
-            # on body.sb-card-hover .sb-block:not(.sb-range-selected):hover apply background var(--card-hover-bg) only
-            # leave border-color unchanged on hover so no blue selection box appears; keep .sb-range-selected styling higher priority
+            "body.sb-card-hover .sb-block:not(.sb-range-selected):hover{background:var(--card-hover-bg);}"
             ".sb-block-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:2px;}"
             ".sb-block-title{color:var(--fg);text-decoration:none;font-weight:600;"
             "font-size:calc(1em * var(--sb-block-scale));flex:1 1 auto;}"
@@ -1092,14 +1112,12 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tcard-row{display:flex;align-items:stretch;gap:6px;}"
             ".sb-tcard-rail{width:4px;flex:0 0 4px;border-radius:2px;background:var(--tokbar-idle);"
             "cursor:pointer;transition:background 0.12s;user-select:none;-webkit-user-select:none;}"
-            # do not light up .sb-tcard-rail when merely hovering the card body so hovering never mimics a selected row
-            # highlight .sb-tcard-rail with var(--accent) only on direct .sb-tcard-rail:hover or .sb-tcard-row.sb-range-selected .sb-tcard-rail
+            # Keep rail highlight limited to direct rail hover or selected rows so hovering card body never mimics selection
+            ".sb-tcard-rail:hover,.sb-tcard-row.sb-range-selected .sb-tcard-rail{background:var(--accent);}"
             ".sb-tcard{flex:1 1 auto;min-width:0;display:flex;align-items:flex-start;gap:10px;"
             "background:var(--block);border:1px solid var(--border);border-radius:6px;padding:7px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            # scope vertical token card hover highlight behind body.sb-card-hover so disabling the setting leaves cards flat
-            # on body.sb-card-hover .sb-tcard-row:not(.sb-range-selected):hover .sb-tcard apply background var(--card-hover-bg) only
-            # keep border-color unchanged, never trigger selection state or header-token mirroring, and preserve .sb-range-selected when selected
+            "body.sb-card-hover .sb-tcard-row:not(.sb-range-selected):hover .sb-tcard{background:var(--card-hover-bg);}"
             ".sb-tcard.sb-range-selected{border-color:var(--accent);background:rgba(59,130,246,0.11);}"
             ".sb-tcard.sb-range-edge,.sb-tcard-row.sb-range-edge .sb-tcard-rail{cursor:ns-resize;}"
             ".sb-tcard-left{min-width:115px;max-width:38%;flex:0 0 auto;display:flex;"
@@ -1119,16 +1137,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "cursor:pointer;padding:2px 7px;border-radius:4px;font-size:calc(0.85em * var(--sb-meta-scale));"
             "font-weight:600;white-space:nowrap;transition:border-color 0.12s,color 0.12s,background 0.12s;}"
             ".sb-conj-btn:hover{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,0.08);}"
-            # build space-separated body classes from globalconfig flags before rendering <body>
-            # include "sb-pin-enabled" when sentencebreakdown_pin_header is true (default True)
-            # include "sb-card-hover" when sentencebreakdown_card_hover is true (default True)
-            '</style></head><body tabindex="-1" class="'
-            + (
-                "sb-pin-enabled"
-                if globalconfig.get("sentencebreakdown_pin_header", True)
-                else ""
-            )
-            + '">'
+            '</style></head><body tabindex="-1" class="' + body_class_attr + '">'
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
             "function _sbSyncSelectionToHost(t){"
@@ -1412,7 +1421,8 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbSetPinHeader(enabled){"
             "document.body.classList.toggle('sb-pin-enabled',!!enabled);"
             "_sbUpdateStickyHeaders();}"
-            # add JS helper sbSetCardHover(enabled) toggling body class 'sb-card-hover' via document.body.classList.toggle
+            "function sbSetCardHover(enabled){"
+            "document.body.classList.toggle('sb-card-hover',!!enabled);}"
             "function _sbUpdateStickyHeaders(){"
             "_sbStickyRaf=0;"
             "var pinOn=document.body.classList.contains('sb-pin-enabled');"
