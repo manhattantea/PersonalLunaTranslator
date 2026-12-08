@@ -1356,7 +1356,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-conj-btn,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
+            # call _sbClearMirrorHover() when starting a card press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
@@ -1396,7 +1396,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbTokRangeDown(ev,sc,tIdx){"
             "if(ev.button!==0)return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
+            # call _sbClearMirrorHover() when starting a card press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
@@ -1426,7 +1426,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
+            # call _sbClearMirrorHover() when starting a card press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
