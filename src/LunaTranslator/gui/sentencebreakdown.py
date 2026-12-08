@@ -111,7 +111,7 @@ _FONT_PREFS = (
 class SentenceBreakdownFontDialog(LDialog):
     def __init__(self, parent: "SentenceBreakdownWindow") -> None:
         super().__init__(parent, Qt.WindowType.WindowCloseButtonHint)
-        self.setWindowTitle("Font Settings")
+        # set dialog window title to "Sentence Breakdown Settings"
         self.setMinimumWidth(340)
         form = LFormLayout(self)
         form.setContentsMargins(12, 12, 12, 12)
@@ -126,8 +126,17 @@ class SentenceBreakdownFontDialog(LDialog):
         )
         form.addRow("Vertical token cards (beta)", token_mode_sw)
 
-        # add "Pin sentence header" switch bound to globalconfig["sentencebreakdown_pin_header"] (default True)
-        # wire callback to parent._apply_pin_pref so toggling updates live without re-analyzing
+        pin_header_sw = getsimpleswitch(
+            globalconfig,
+            "sentencebreakdown_pin_header",
+            default=True,
+            callback=parent._apply_pin_pref,
+            parent=self,
+        )
+        form.addRow("Pin sentence header", pin_header_sw)
+
+        # add "Soft card hover highlight" switch bound to globalconfig key "sentencebreakdown_card_hover" (default True)
+        # wire switch callback to parent._apply_card_hover_pref so hover highlighting toggles live without re-rendering
 
         widgets = {}
         for cfg_key, label, _css_var, is_px, default, mini, maxi, step in _FONT_PREFS:
@@ -270,13 +279,8 @@ class SentenceBreakdownWindow(closeashidewindow):
         btn_larger.clicked.connect(lambda: self._adjust_font_size(1))
         bar_layout.addWidget(btn_larger)
 
-        btn_font = getIconButton(
-            callback=lambda: SentenceBreakdownFontDialog(self),
-            icon="fa.font",
-            tips="Font settings",
-            parent=topbar,
-        )
-        bar_layout.addWidget(btn_font)
+        # replace "A" font button with gear icon button ("fa.gear", tooltip "Settings") in topbar
+        # open SentenceBreakdownFontDialog(self) on click and add button to bar_layout in the same slot
 
         btn_refresh = getIconButton(
             callback=self._refresh_current,
@@ -496,9 +500,20 @@ class SentenceBreakdownWindow(closeashidewindow):
         )
 
     def _apply_pin_pref(self, *_args):
-        # if webview is None, return early
-        # read bool(globalconfig.get("sentencebreakdown_pin_header", True))
-        # call window.sbSetPinHeader(enabled) in webview.eval to toggle pinning live without reloading HTML
+        if self.webview is None:
+            return
+        enabled = bool(globalconfig.get("sentencebreakdown_pin_header", True))
+        self.webview.eval(
+            "if(window.sbSetPinHeader)sbSetPinHeader({});".format(
+                "true" if enabled else "false"
+            )
+        )
+
+    def _apply_card_hover_pref(self, *_args):
+        # if self.webview is None
+            # return immediately
+        # read bool(globalconfig.get("sentencebreakdown_card_hover", True))
+        # call window.sbSetCardHover(enabled) via self.webview.eval so card hover highlighting toggles live
 
     def _start_analysis(self, text: str):
         self._ensure_loaded()
@@ -1003,16 +1018,18 @@ class SentenceBreakdownWindow(closeashidewindow):
             '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
             ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;--block:#fafbfc;"
             "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;--warn-bg:#fff7e6;--warn-bd:#f5c26b;"
+            # define --card-hover-bg as soft cool tint (#eef3fb) over --block (#fafbfc) for gentle navigation tracking
             "--tokbar-idle:#C5E1F7;}"
             "@media (prefers-color-scheme: dark){"
             ":root{--bg:#16181d;--card:#1f232b;--block:#262b35;--fg:#e6eaf0;--muted:#9aa4b2;"
             "--border:#323846;--accent:#60a5fa;--warn-bg:#332814;--warn-bd:#926a1c;"
+            # define --card-hover-bg as soft elevated slate (#2f3644) over --block (#262b35) for clear dark-mode contrast
             "--tokbar-idle:rgba(197,225,247,0.45);}}"
             "*{box-sizing:border-box;}"
-            # use overflow-x: clip instead of overflow-x: hidden on body so CSS position: sticky works in Chromium/WebView2
+            # overflow-x: clip (not hidden) preserves CSS position: sticky in Chromium/WebView2
             "body{margin:0;padding:12px;background:var(--bg);color:var(--fg);outline:none;"
             "font-family:system-ui,-apple-system,'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;"
-            "font-size:var(--sb-fs);line-height:1.5;overflow-x:hidden;word-wrap:break-word;}"
+            "font-size:var(--sb-fs);line-height:1.5;overflow-x:clip;word-wrap:break-word;}"
             ".sb-root{display:flex;flex-direction:column;gap:12px;}"
             ".sb-empty{text-align:center;color:var(--muted);padding:32px 16px;"
             "background:var(--card);border:1px solid var(--border);border-radius:8px;}"
@@ -1020,20 +1037,22 @@ class SentenceBreakdownWindow(closeashidewindow):
             "border:1px solid var(--warn-bd);font-size:calc(1em * var(--sb-meta-scale));}"
             ".sb-sentence{background:var(--card);border:1px solid var(--border);"
             "border-radius:8px;padding:10px 12px;}"
-            # sticky sentence header: span full card width via negative margins (-10px -12px 8px -12px) and matching padding (10px 12px 8px 12px)
-            # give opaque background var(--card) and border-radius 8px 8px 0 0 so scrolling cards never bleed through above or behind the header
-            # when body has .sb-pin-enabled and header lacks .sb-unpinned, apply position: sticky, top: 0, z-index: 20
-            # when header has .sb-stuck, render subtle floating bottom shadow (0 3px 10px rgba(0,0,0,0.10) light / rgba(0,0,0,0.35) dark) and square top corners (border-radius: 0)
-            # on compact viewports (max-height: 460px or max-width: 480px), tighten stuck header padding to 6px 10px so cards keep vertical room
-            ".sb-sentence-head{display:flex;align-items:flex-start;gap:8px;padding-bottom:8px;"
-            "border-bottom:1px solid var(--border);margin-bottom:8px;}"
+            ".sb-sentence-head{display:flex;align-items:flex-start;gap:8px;"
+            "margin:-10px -12px 8px -12px;padding:10px 12px 8px 12px;"
+            "background:var(--card);border-bottom:1px solid var(--border);border-radius:8px 8px 0 0;}"
+            "body.sb-pin-enabled .sb-sentence-head:not(.sb-unpinned){position:sticky;top:0;z-index:20;}"
+            ".sb-sentence-head.sb-stuck{border-radius:0;box-shadow:0 3px 10px rgba(0,0,0,0.10);}"
+            "@media (prefers-color-scheme: dark){.sb-sentence-head.sb-stuck{box-shadow:0 3px 10px rgba(0,0,0,0.35);}}"
+            "@media (max-height: 460px),(max-width: 480px){.sb-sentence-head.sb-stuck{padding:6px 10px;}}"
             ".sb-badge{font-size:calc(1em * var(--sb-meta-scale));font-weight:600;color:var(--accent);flex:0 0 auto;}"
             ".sb-sentence-text{font-weight:600;font-size:calc(1em * var(--sb-sentence-scale));flex:1 1 auto;}"
             ".sb-blocks{display:flex;flex-direction:column;gap:8px;}"
             ".sb-block{background:var(--block);border:1px solid var(--border);"
             "border-left:3px solid var(--accent);border-radius:6px;padding:6px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            ".sb-block:hover{background:rgba(59,130,246,0.05);border-color:rgba(59,130,246,0.45);}"
+            # scope classic block hover highlight behind body.sb-card-hover so disabling the setting leaves cards flat
+            # on body.sb-card-hover .sb-block:not(.sb-range-selected):hover apply background var(--card-hover-bg) only
+            # leave border-color unchanged on hover so no blue selection box appears; keep .sb-range-selected styling higher priority
             ".sb-block-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:2px;}"
             ".sb-block-title{color:var(--fg);text-decoration:none;font-weight:600;"
             "font-size:calc(1em * var(--sb-block-scale));flex:1 1 auto;}"
@@ -1073,12 +1092,14 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tcard-row{display:flex;align-items:stretch;gap:6px;}"
             ".sb-tcard-rail{width:4px;flex:0 0 4px;border-radius:2px;background:var(--tokbar-idle);"
             "cursor:pointer;transition:background 0.12s;user-select:none;-webkit-user-select:none;}"
-            ".sb-tcard-row:hover .sb-tcard-rail,.sb-tcard-row.sb-range-selected .sb-tcard-rail{"
-            "background:var(--accent);}"
+            # do not light up .sb-tcard-rail when merely hovering the card body so hovering never mimics a selected row
+            # highlight .sb-tcard-rail with var(--accent) only on direct .sb-tcard-rail:hover or .sb-tcard-row.sb-range-selected .sb-tcard-rail
             ".sb-tcard{flex:1 1 auto;min-width:0;display:flex;align-items:flex-start;gap:10px;"
             "background:var(--block);border:1px solid var(--border);border-radius:6px;padding:7px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            ".sb-tcard:hover{background:rgba(59,130,246,0.05);border-color:rgba(59,130,246,0.45);}"
+            # scope vertical token card hover highlight behind body.sb-card-hover so disabling the setting leaves cards flat
+            # on body.sb-card-hover .sb-tcard-row:not(.sb-range-selected):hover .sb-tcard apply background var(--card-hover-bg) only
+            # keep border-color unchanged, never trigger selection state or header-token mirroring, and preserve .sb-range-selected when selected
             ".sb-tcard.sb-range-selected{border-color:var(--accent);background:rgba(59,130,246,0.11);}"
             ".sb-tcard.sb-range-edge,.sb-tcard-row.sb-range-edge .sb-tcard-rail{cursor:ns-resize;}"
             ".sb-tcard-left{min-width:115px;max-width:38%;flex:0 0 auto;display:flex;"
@@ -1098,8 +1119,16 @@ class SentenceBreakdownWindow(closeashidewindow):
             "cursor:pointer;padding:2px 7px;border-radius:4px;font-size:calc(0.85em * var(--sb-meta-scale));"
             "font-weight:600;white-space:nowrap;transition:border-color 0.12s,color 0.12s,background 0.12s;}"
             ".sb-conj-btn:hover{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,0.08);}"
-            # set body class to "sb-pin-enabled" when globalconfig.get("sentencebreakdown_pin_header", True) is true, else empty
-            '</style></head><body tabindex="-1">'
+            # build space-separated body classes from globalconfig flags before rendering <body>
+            # include "sb-pin-enabled" when sentencebreakdown_pin_header is true (default True)
+            # include "sb-card-hover" when sentencebreakdown_card_hover is true (default True)
+            '</style></head><body tabindex="-1" class="'
+            + (
+                "sb-pin-enabled"
+                if globalconfig.get("sentencebreakdown_pin_header", True)
+                else ""
+            )
+            + '">'
             '<div class="sb-root">' + "".join(parts) + "</div>"
             "<script>"
             "function _sbSyncSelectionToHost(t){"
@@ -1123,8 +1152,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});"
-            # call _sbScheduleStickyUpdate() so font-size changes re-check the header-to-viewport height ratio
-            "}"
+            "_sbScheduleStickyUpdate();}"
             "var _sbBlockSel=null,_sbBlockDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCardSel=null,_sbCardDrag=null,_sbCombined='';"
             "var _sbDragPt=null,_sbAutoScrollRaf=0,_sbAutoScrollLastTs=0;"
             "var _SB_SCROLL_EDGE=56,_SB_SCROLL_MIN=4,_SB_SCROLL_MAX=22;"
@@ -1380,32 +1408,34 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(!sel&&_sbCombined){e.preventDefault();"
             "if(e.clipboardData&&e.clipboardData.setData){try{e.clipboardData.setData('text/plain',_sbCombined);}catch(err){}}"
             "sbCopyText(_sbCombined);}});"
-            # sticky sentence header controller: handles tight-window unpinning, short-section unpinning, and floating .sb-stuck state
-            # declare _sbStickyRaf = 0
-            # define sbSetPinHeader(enabled):
-                # toggle class 'sb-pin-enabled' on document.body based on !!enabled
-                # call _sbUpdateStickyHeaders() immediately
-            # define _sbUpdateStickyHeaders():
-                # clear _sbStickyRaf = 0
-                # read pinOn = document.body.classList.contains('sb-pin-enabled')
-                # read vh = window.innerHeight || 0
-                # query all '.sb-sentence' sections
-                # for each section sec:
-                    # find its direct '.sb-sentence-head' child; if missing, continue
-                    # if not pinOn or vh < 220:
-                        # add 'sb-unpinned' and remove 'sb-stuck' on head, then continue
-                    # measure headH = head.offsetHeight and secH = sec.offsetHeight
-                    # unpin if header is too tall for tight viewport (headH > vh * 0.35)
-                    # unpin if section is too short to benefit from pinning (secH <= headH + 120 or secH <= vh * 0.55)
-                    # if either unpin guard triggers:
-                        # add 'sb-unpinned' and remove 'sb-stuck' on head, then continue
-                    # otherwise remove 'sb-unpinned' on head
-                    # read secRect = sec.getBoundingClientRect() and headRect = head.getBoundingClientRect()
-                    # mark head 'sb-stuck' when secRect.top < -1 and headRect.top <= 1 and secRect.bottom > headRect.bottom + 2
-                    # otherwise remove 'sb-stuck'
-            # define _sbScheduleStickyUpdate():
-                # if _sbStickyRaf is 0, schedule _sbUpdateStickyHeaders via requestAnimationFrame
-            # attach passive 'scroll' and 'resize' listeners on window calling _sbScheduleStickyUpdate
-            # run _sbUpdateStickyHeaders() once on initial script execution
+            "var _sbStickyRaf=0;"
+            "function sbSetPinHeader(enabled){"
+            "document.body.classList.toggle('sb-pin-enabled',!!enabled);"
+            "_sbUpdateStickyHeaders();}"
+            # add JS helper sbSetCardHover(enabled) toggling body class 'sb-card-hover' via document.body.classList.toggle
+            "function _sbUpdateStickyHeaders(){"
+            "_sbStickyRaf=0;"
+            "var pinOn=document.body.classList.contains('sb-pin-enabled');"
+            "var vh=window.innerHeight||0;"
+            "var secs=document.querySelectorAll('.sb-sentence');"
+            "for(var i=0;i<secs.length;i++){"
+            "var sec=secs[i];"
+            "var head=sec.querySelector(':scope > .sb-sentence-head');"
+            "if(!head)continue;"
+            "if(!pinOn||vh<220){"
+            "head.classList.add('sb-unpinned');head.classList.remove('sb-stuck');continue;}"
+            "var headH=head.offsetHeight,secH=sec.offsetHeight;"
+            "if(headH>vh*0.35||secH<=headH+120||secH<=vh*0.55){"
+            "head.classList.add('sb-unpinned');head.classList.remove('sb-stuck');continue;}"
+            "head.classList.remove('sb-unpinned');"
+            "var secRect=sec.getBoundingClientRect(),headRect=head.getBoundingClientRect();"
+            "if(secRect.top<-1&&headRect.top<=1&&secRect.bottom>headRect.bottom+2){"
+            "head.classList.add('sb-stuck');}"
+            "else{head.classList.remove('sb-stuck');}}}"
+            "function _sbScheduleStickyUpdate(){"
+            "if(!_sbStickyRaf)_sbStickyRaf=requestAnimationFrame(_sbUpdateStickyHeaders);}"
+            "window.addEventListener('scroll',_sbScheduleStickyUpdate,{passive:true});"
+            "window.addEventListener('resize',_sbScheduleStickyUpdate,{passive:true});"
+            "_sbUpdateStickyHeaders();"
             "</script></body></html>"
         )

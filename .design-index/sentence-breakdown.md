@@ -1,9 +1,9 @@
-Aliases: "Sentence Breakdown", token minicards, readingaid, ichimoe, conjugation window, font settings
+Aliases: "Sentence Breakdown", token minicards, readingaid, ichimoe, conjugation window, settings gear, card hover
 
 Map:
 - src/LunaTranslator/gui/
   - "Sentence Breakdown" window -> sentencebreakdown.py :: SentenceBreakdownWindow, _do_copy, _js_selection, _on_webview_menu
-  - Window settings ("A" icon) -> sentencebreakdown.py :: SentenceBreakdownFontDialog
+  - Window settings (gear icon `fa.gear`) -> sentencebreakdown.py :: SentenceBreakdownFontDialog
   - "Conjugations" window & settings -> conjugationwindow.py :: ConjugationWindow, ConjugationFontDialog
   - Dictionary viewer JS bridge -> showword.py :: WordViewer._js_open_conjugations
   - Minimize-to-tray & toolbar window tracking -> translatorUI.py :: _iter_sentence_breakdown_windows, _toggle_sentence_breakdown_windows
@@ -14,7 +14,7 @@ Map:
   - "Ichimoe Sentence Context" reading aid -> readingaid.py :: MyCishu, _cards, _select_best_alt, _reconcile_cards_with_mecab, _window, _verb_class, _conj_lemma_reading, _conj_button_html, _ruby_html
 
 Active:
-- New vertical token-minicard view is a toggleable testcase mode inside the "A" settings dialog (`SentenceBreakdownFontDialog`), keeping classic phrase-block mode intact as fallback.
+- New vertical token-minicard view is a toggleable testcase mode inside the gear settings dialog (`SentenceBreakdownFontDialog`), keeping classic phrase-block mode intact as fallback.
 - Pipeline: MeCab (with local `verb+aux` merging) for instant preview, refined by ichi.moe `_cards()` for unified conjugated words, verb classes, 1–2 concise JMdict glosses, and short form chains (no per-token Google Translate, no particle prose).
 - Card grouping & style: keep lexicalized compounds (`では`, `かもしれない`) and merge adjacent stacked particles into one card; uniform blue accent/pills across all token types; external vertical rail bar next to each card instead of an underline bar inside the card.
 - Per-card action strip: far-right stacked layout with Copy & Speak icons on top and the non-emoji `"Conjugations"` text button directly below for conjugatable words (including compound suru verbs like `接近している`; no book lookup emoji on vertical token cards).
@@ -24,6 +24,7 @@ Active:
 - Shared `"Conjugations"` window (`closeashidewindow`) opens via queued Qt signal (`_conjugate_signal`) from both `SentenceBreakdownWindow` and `"Ichimoe Sentence Context"` (`readingaid.py` via `WordViewer`), minimizes/restores with "Minimize To Tray", has a `"Furigana"` toggle (`conjugation_ruby`) for kanji-only ruby readings in the Conjugation column, and has its own `fa.font` Font & Table Settings dialog (font scales + Form/Conjugation/Meaning column widths).
 - Main toolbar `"Sentence Breakdown"` button left-click minimizes all active related windows together (`Sentence Breakdown`, `Look Up Word` + extra lookup windows, `Look Up Sentence`, `Conjugations`) and restores that snapshot on the next click (or opens `Sentence Breakdown` if none are minimized); right-click stays `show_and_refresh()`.
 - Pinned sentence header (`sentencebreakdown_pin_header`, default `True` in `SentenceBreakdownFontDialog`): `.sb-sentence-head` uses per-section CSS `position: sticky` (with `body { overflow-x: clip }`) so cards scroll beneath it and the next sentence naturally pushes the previous header off-screen; auto-unpins on tight viewports (`vh < 220` or header `> 35%` of viewport) and short sections (`<= headH + 120px` or `<= 55%` of viewport).
+- Soft card hover highlight (`sentencebreakdown_card_hover`, default `True` in `SentenceBreakdownFontDialog`, live-toggled via `sbSetCardHover` / `body.sb-card-hover`): applies a background-only surface tint (`--card-hover-bg`) on hovered `.sb-tcard` / `.sb-block` cards without changing card border or lighting `.sb-tcard-rail` when hovering card body so hovering aids navigation without appearing selected; topbar button uses `fa.gear` ("Settings") opening `"Sentence Breakdown Settings"`.
 
 Ruled Out:
 - Mirrored hover/selection highlighting between sentence-header tokens and vertical token cards — adds visual noise [USER]; re-open only if user asks for cross-highlight linking.
