@@ -135,6 +135,7 @@ class SentenceBreakdownFontDialog(LDialog):
         )
         form.addRow("Pin sentence header", pin_header_sw)
 
+        # relabel switch to "Card & token hover highlight" while keeping globalconfig key "sentencebreakdown_card_hover" (default True)
         card_hover_sw = getsimpleswitch(
             globalconfig,
             "sentencebreakdown_card_hover",
@@ -725,6 +726,8 @@ class SentenceBreakdownWindow(closeashidewindow):
                         disp=disp,
                     )
                 )
+                # wire sbTokHoverIn('{sc}',{ti}) into onmouseenter alongside sbTokRangeEnter and add onmouseleave="sbTokHoverOut()"
+                # so hovering a sentence-header token mirrors hover highlight onto its corresponding vertical card(s)
                 out.append(
                     '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}" '
                     "onmouseenter=\"sbTokRangeEnter('{sc}',{ti})\">"
@@ -755,6 +758,39 @@ class SentenceBreakdownWindow(closeashidewindow):
                 )
         return "".join(out)
 
+    @staticmethod
+    def _map_token_cards_to_header_tidxs(
+        sentence: str,
+        tokens,
+        token_cards,
+    ) -> List[List[int]]:
+        # align vertical TokenCards to sentence-header token indices via left-to-right char spans
+        # return one list of matching non-delimiter t_idx values per card in token_cards
+        # if sentence, tokens, or token_cards is empty
+            # return empty lists matching len(token_cards)
+
+        # walk tokens left to right to record (t_idx, start, end) spans in sentence
+        for t_idx, tok in enumerate(tokens):
+            # skip empty tok.word values
+            # locate tok.word in sentence starting at current pos cursor, advancing pos past end
+            # if tok.word is not found at or after pos
+                # fall back to (pos, pos + len(tok.word)) and advance pos
+            # if tok is not delimiter/shit/blank (matching _render_tokens_html .sb-tok-wrap filter)
+                # append (t_idx, start, end) to tok_spans
+
+        # walk token_cards left to right with independent cpos cursor so repeated particles map in order
+        for tc in token_cards:
+            # if tc.surface is empty
+                # append empty list and continue
+            # search sentence forward from cpos for tc.surface (never backtrack to 0)
+            # if found at idx
+                # compute end = idx + len(tc.surface) and advance cpos to end
+                # collect every t_idx in tok_spans whose (start, end) overlaps [idx, end)
+                # append collected t_idx list
+            # else
+                # append empty list so unmapped cards highlight nothing instead of an earlier duplicate
+        # return per-card t_idx lists
+
     def _render_token_cards_html(
         self,
         s_idx: int,
@@ -768,6 +804,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                 "</div>"
             ).format(sidx=s_idx, s=sent_attr)
 
+        # compute per-card header token index lists via self._map_token_cards_to_header_tidxs(sb.sentence, sb.tokens, sb.token_cards)
         rows: List[str] = []
         for c_idx, tc in enumerate(sb.token_cards):
             surf_attr = html.escape(tc.surface, quote=True)
@@ -830,6 +867,10 @@ class SentenceBreakdownWindow(closeashidewindow):
                     )
                 )
 
+            # format card_tidxs[c_idx] as comma-separated data-tidxs attribute on .sb-tcard-row
+            # add onmouseenter="sbCardHoverIn({sidx},{cidx})" and onmouseleave="sbCardHoverOut()" on .sb-tcard-row
+            # make the card copy button independent: call sbCopyText(this.dataset.text) with title="Copy token"
+            # so clicking a card's copy button always copies that card's own surface even when multiple cards are selected
             rows.append(
                 '<div class="sb-tcard-row" data-sidx="{sidx}" data-cidx="{cidx}">'
                 '<span class="sb-tcard-rail" role="button" tabindex="-1" '
@@ -922,6 +963,8 @@ class SentenceBreakdownWindow(closeashidewindow):
                         '<span class="sb-badge">#{idx}</span>'
                         '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\')">{disp}</span>'
                         '<div class="sb-actions">'
+                        # make vertical-mode sentence header copy button independent: call sbCopyText(this.dataset.text) with title="Copy sentence"
+                        # so clicking it always copies the full sentence regardless of selected cards or header tokens (Ctrl+C / right-click Copy still copy ranges)
                         '<button class="sb-btn" type="button" data-text="{s}" '
                         "onclick=\"event.stopPropagation();sbCopyScope('{sscope}',this.dataset.text)\" "
                         'title="Copy selected range (or full sentence)">&#9986;</button>'
@@ -1079,6 +1122,8 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-actions{display:flex;flex-direction:column;align-items:center;gap:2px;flex:0 0 auto;}"
             ".sb-tok{cursor:pointer;border-radius:3px;padding:0 1px;transition:background 0.1s,color 0.1s;}"
             ".sb-tok:hover{color:var(--accent);background:rgba(59,130,246,0.14);text-decoration:underline;}"
+            # mirror header-token hover style on body.sb-card-hover .sb-tok-wrap.sb-mirror-hover .sb-tok
+            # apply exact .sb-tok:hover visual (accent color, rgba(59,130,246,0.14) background, underline) without lighting .sb-tok-bar::after
             ".sb-btn{border:none;background:transparent;color:var(--muted);cursor:pointer;"
             "padding:2px 4px;border-radius:4px;font-size:calc(1em * var(--sb-meta-scale));flex:0 0 auto;}"
             ".sb-btn:hover{background:var(--border);color:var(--fg);}"
@@ -1117,6 +1162,8 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-tcard{flex:1 1 auto;min-width:0;display:flex;align-items:flex-start;gap:10px;"
             "background:var(--block);border:1px solid var(--border);border-radius:6px;padding:7px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
+            # extend soft card hover background rule so body.sb-card-hover .sb-tcard-row.sb-mirror-hover:not(.sb-range-selected) .sb-tcard
+            # also applies background var(--card-hover-bg) when hovering the corresponding sentence-header token above
             "body.sb-card-hover .sb-tcard-row:not(.sb-range-selected):hover .sb-tcard{background:var(--card-hover-bg);}"
             ".sb-tcard.sb-range-selected{border-color:var(--accent);background:rgba(59,130,246,0.11);}"
             ".sb-tcard.sb-range-edge,.sb-tcard-row.sb-range-edge .sb-tcard-rail{cursor:ns-resize;}"
@@ -1250,17 +1297,37 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
             "function sbCopyScope(sc,fullText){"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbCombined){sbCopyText(_sbCombined);return;}"
-            "if(_sbCardSel&&_sbCombined&&sc.indexOf('s-')===0){"
-            "var si=parseInt(sc.slice(2),10);"
-            "if(si===_sbCardSel.sIdx){sbCopyText(_sbCombined);return;}}"
+            # remove _sbCardSel interception from sbCopyScope so selected cards never hijack sentence header copy
             "if(_sbBlockSel&&_sbCombined&&sc.indexOf('b-')===0){"
             "var p=sc.split('-'),si=parseInt(p[1],10),bi=parseInt(p[2],10);"
             "if(si===_sbBlockSel.sIdx&&bi>=_sbBlockSel.lo&&bi<=_sbBlockSel.hi){sbCopyText(_sbCombined);return;}}"
             "sbRangeClear();sbCopyText(fullText);}"
-            "function sbCopyCard(sIdx,cIdx,surface){"
-            "if(_sbCardSel&&_sbCardSel.sIdx===sIdx&&cIdx>=_sbCardSel.lo&&cIdx<=_sbCardSel.hi&&_sbCombined){"
-            "sbCopyText(_sbCombined);return;}"
-            "sbCopyText(surface);}"
+            # remove sbCopyCard (vertical card copy buttons call sbCopyText directly for card-independent copy)
+            # add mirrored hover helpers for vertical token mode (gated on body.sb-card-hover and idle drag state)
+            # function _sbClearMirrorHover()
+                # remove 'sb-mirror-hover' from all .sb-tok-wrap.sb-mirror-hover and .sb-tcard-row.sb-mirror-hover elements
+            # function sbCardHoverIn(sIdx,cIdx)
+                # clear existing mirror hover classes
+                # if body does not have 'sb-card-hover' or any drag (_sbCardDrag, _sbTokDrag, _sbBlockDrag) is active
+                    # return immediately
+                # locate .sb-tcard-row[data-sidx=sIdx][data-cidx=cIdx] and read its data-tidxs list
+                # if data-tidxs is empty
+                    # return immediately
+                # for each tIdx in data-tidxs
+                    # locate .sb-tok-wrap[data-scope="s-<sIdx>"][data-tidx="<tIdx>"] and add 'sb-mirror-hover'
+            # function sbCardHoverOut()
+                # call _sbClearMirrorHover()
+            # function sbTokHoverIn(sc,tIdx)
+                # clear existing mirror hover classes
+                # if body does not have 'sb-card-hover' or any drag (_sbCardDrag, _sbTokDrag, _sbBlockDrag) is active
+                    # return immediately
+                # if sc does not start with 's-'
+                    # return immediately
+                # parse sIdx from sc and scan .sb-tcard-row[data-sidx=sIdx] rows
+                # for each row whose comma-separated data-tidxs includes String(tIdx)
+                    # add 'sb-mirror-hover' to that row
+            # function sbTokHoverOut()
+                # call _sbClearMirrorHover()
             "function _sbPaintCardRange(sIdx,lo,hi){"
             "_sbClearClasses();"
             "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
@@ -1289,6 +1356,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-conj-btn,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
+            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
@@ -1328,6 +1396,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbTokRangeDown(ev,sc,tIdx){"
             "if(ev.button!==0)return;"
             "ev.preventDefault();ev.stopPropagation();"
+            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
@@ -1357,6 +1426,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
+            # call _sbClearMirrorHover() when starting a press/drag so mirror hover clears immediately
             "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
@@ -1406,7 +1476,17 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.addEventListener('dragstart',function(ev){"
             "if(_sbBlockDrag||_sbTokDrag||_sbCardDrag)ev.preventDefault();});"
             "window.addEventListener('mouseup',_sbFinishDrag);"
+            # on window blur and document mouseleave, also call _sbClearMirrorHover() so no mirror hover lingers off-window
             "window.addEventListener('blur',_sbFinishDrag);"
+            # on document mousedown, clear active selection when left-clicking empty space
+            # if ev.button is not 0 (preserve right-click context menu Copy)
+                # return immediately
+            # if click lands on viewport scrollbar (ev.clientX >= clientWidth or ev.clientY >= clientHeight)
+                # return immediately
+            # if ev.target matches or sits inside .sb-tcard, .sb-tcard-rail, .sb-tok, .sb-tok-bar, .sb-block, button, or a
+                # return immediately
+            # if any custom selection (_sbCardSel, _sbTokSel, _sbBlockSel, or _sbCombined) is active
+                # call sbRangeClear()
             "document.addEventListener('keydown',function(e){"
             "if(e.key==='Escape'){sbRangeClear();}"
             "else if((e.ctrlKey||e.metaKey)&&(e.code==='KeyC'||e.key==='c'||e.key==='C')){"
@@ -1422,7 +1502,9 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.body.classList.toggle('sb-pin-enabled',!!enabled);"
             "_sbUpdateStickyHeaders();}"
             "function sbSetCardHover(enabled){"
-            "document.body.classList.toggle('sb-card-hover',!!enabled);}"
+            "document.body.classList.toggle('sb-card-hover',!!enabled);"
+            # if not enabled, call _sbClearMirrorHover() so any active mirror highlight clears immediately
+            "}"
             "function _sbUpdateStickyHeaders(){"
             "_sbStickyRaf=0;"
             "var pinOn=document.body.classList.contains('sb-pin-enabled');"
