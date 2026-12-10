@@ -1253,7 +1253,8 @@
 				"line_height": 1.5,
 				"show_font_buttons": true,
 				"audio_plays_context": false,
-				"prefetch_sentence": true
+				"prefetch_sentence": true,
+				"bridge_mode": "cascade"
 			},
 			"argstype": {
 				"font_size": {
@@ -1280,6 +1281,12 @@
 				"prefetch_sentence": {
 					"type": "switch",
 					"name": "Prefetch Active Sentence"
+				},
+				"bridge_mode": {
+					"type": "combo",
+					"name": "Bridge Cards",
+					"list": ["Cascading", "Localized"],
+					"internal": ["cascade", "local"]
 				}
 			}
 		},

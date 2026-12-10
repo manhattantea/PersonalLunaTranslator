@@ -10,6 +10,8 @@ Sources: ichi.moe (segmentation + conjugation data), Google gtx endpoint (short 
 No external Python deps; ichi.moe HTML is parsed with a tiny tree builder below.
 """
 
+import contextlib
+import difflib
 import html
 import re
 import threading
@@ -29,6 +31,8 @@ AUDIO_PLAYS_CONTEXT = False
 PREFETCH_SENTENCE = (
     True  # Pre-fetch active sentence clauses into _clause_cache in background
 )
+BRIDGE_MODE = "cascade"  # Default bridging-card mode ("cascade" | "local")
+_BATCH = threading.local()  # Thread-local flag for Sentence Breakdown batch callers
 
 
 # --------------------------------------------------------------------------- #
@@ -383,6 +387,21 @@ _PARTICLES = {
     "でも",
     "なら",
     "よね",
+    "かしら",
+    "だ",
+    "です",
+    "だった",
+    "でした",
+    "である",
+    "んだ",
+    "のだ",
+    "んです",
+    "のです",
+    "ん",
+    "には",
+    "では",
+    "とは",
+    "からは",
 }
 
 
@@ -460,300 +479,306 @@ def _is_particle(c):
 
 
 # --------------------------------------------------------------------------- #
-# Particle explanations (context-sensitive, offline)
+# Bridging cards (live particle roles, slots, translation diffs)
 # --------------------------------------------------------------------------- #
-def _particle_info(p, prev, nxt, after):
-    """Return (short gloss, explanation, extra-or-empty) for particle p in context."""
-    pk, nk = _kind(prev), _kind(nxt)
-    ps = prev["surface"] if prev else ""
-    ns = nxt["surface"] if nxt else ""
-    nb = _base(nxt)
-    neg_later = any(_is_neg(c) for c in after)
-    extra = ""
+# Internal roles pick a slot rule and a note template; roles never render as tags.
+# Templates are the only fixed strings; {left}, {right}, {filled}, and {recv} hold live English.
+_ROLE_NOTES = {
+    "noun_link": "links {left} to the next noun",
+    "doer_link": "a verb came next, so の marks who does it",
+    "nominalizer": 'turns "{left}" into "{right}"',
+    "topic": "as for {left}, …",
+    "contrast": "contrasts {left} with the rest",
+    "topic_target": "as for {left}, to / for …",
+    "object": "{left} is what gets …",
+    "path": "{left} is the path crossed",
+    "target": "points at {left}",
+    "place": "{left} is where or how it happens",
+    "doer": "{left} is who does it",
+    "with_and": "{left} and / with …",
+    "or_choice": "{left} or …",
+    "embedded_q": "whether {left} …",
+    "quote": "{left} is what is said or thought",
+    "cond": "when / if {left}, …",
+    "source": "starts from {left}",
+    "until": "up to {left}",
+    "also": "{left} also",
+    "only": "only {left}",
+    "but": "contrast; the next part follows",
+    "because": "{left} is the reason",
+    "copula": "closes {left} as a statement",
+    "adverb": "turns {left} into how it happens",
+    "already": "already",
+    "anymore": "not anymore",
+    "head": "fills: {filled}",
+    "ending_agree": "asks for agreement",
+    "ending_assert": "asserts it to the listener",
+    "ending_question": "turns it into a question",
+    "ending_explain": "explains or gives the reason",
+    "ending_emph": "adds emphasis",
+    "prohibit": "don't …",
+}
+_SLOT_ROLES = {
+    "topic",
+    "contrast",
+    "topic_target",
+    "object",
+    "path",
+    "target",
+    "place",
+    "doer",
+    "with_and",
+    "or_choice",
+    "embedded_q",
+    "quote",
+    "cond",
+    "source",
+    "until",
+    "also",
+    "only",
+}
+_HANDOFF_ROLES = {"but", "because"}
+_SWAP_PARTICLES = ("を", "に", "で", "が", "は")
+_SWAP_ELIGIBLE_ROLES = {
+    "object",
+    "path",
+    "target",
+    "place",
+    "doer",
+    "topic",
+    "contrast",
+}
 
-    if p == "から":
-        if pk == "te":
-            g, n = (
-                "after ~ing",
-                "てから: the first action finishes, then the next one happens.",
-            )
-        elif pk == "pred":
-            g, n = (
-                "because / so",
-                "After a full clause it gives a reason. More personal and assertive than ので.",
-            )
-        else:
-            g, n = (
-                "from",
-                "Marks a starting point or source: the place, time, or person something comes from or out of.",
-            )
-        if ns == "は":
-            extra = "からは: は makes 'from X' the topic, often with contrast ('from X, at least…')."
-        elif ns == "も":
-            extra = "からも: 'from X too' / 'even from X'."
-        elif any(c["surface"] == "まで" for c in after):
-            extra = "から…まで: 'from … to / until …'."
-    elif p == "まで":
-        g, n = (
-            "until / as far as",
-            "Marks an end point in time, place, or degree. Can also mean 'even (to that extent)'.",
-        )
-        if ns == "に":
-            extra = "までに: 'by' (a deadline), not 'until'."
-    elif p == "に":
-        if ns == "しか":
-            g, n = (
-                "only (にしか…ない)",
-                "With しか and a negative verb: 'nothing but / only (as)'.",
-            )
-        elif _has_conj(nxt, "Passive") or any(
-            _has_conj(c, "Passive") for c in after[:3]
-        ):
-            g, n = (
-                "by (passive agent)",
-                "Marks who does the action in a passive sentence: Xに～られる = be ~ed by X.",
-            )
-        elif _has_conj(nxt, "Causative") or any(
-            _has_conj(c, "Causative") for c in after[:3]
-        ):
-            g, n = (
-                "(person made to)",
-                "Marks the person who is made / allowed to do the action.",
-            )
-        elif pk == "pred" and nb.startswith(_MOVE_VERBS):
-            g, n = (
-                "to (purpose)",
-                "Verb-stem + に + go/come: going somewhere in order to do something.",
-            )
-        else:
-            g, n = (
-                "to / at / in / on",
-                "Marks a destination, a point in time, where something exists, or the target of an action.",
-            )
-        if ns in ("は", "も"):
-            extra = "に{}: adds topic/contrast ('as for in/to X' / 'to X too').".format(
-                ns
-            )
-    elif p == "で":
-        g, n = (
-            "at / in / with / by",
-            "Marks where an action takes place, the means or tool used, or a cause. (に = where something is / goes; で = where something is done.)",
-        )
-        if ns in ("は", "も"):
-            extra = "で{}: adds topic/contrast to the place/means.".format(ns)
-    elif p == "を":
-        if nb in _THROUGH_VERBS:
-            g, n = (
-                "through / out of",
-                "With motion verbs, marks the place passed through or left.",
-            )
-        else:
-            g, n = "(direct object)", "Marks what the verb acts on: Xを～ = do ~ to X."
-    elif p == "が":
-        if pk == "pred":
-            g, n = (
-                "but / and",
-                "After a full clause, が links it to the next one, usually 'but' (more formal than けど).",
-            )
-        else:
-            g, n = (
-                "(subject)",
-                "Marks who/what does or is something, putting focus on it (new info, or the answer to 'who/what?'). Inside a describing clause the subject takes が, not は.",
-            )
-    elif p == "は":
-        if ps in ("に", "で", "から", "と", "へ", "まで", "より"):
-            g, n = (
-                "as for (topic / contrast)",
-                "{}は: turns the '{}' phrase into the topic, often contrasting it with other cases.".format(
-                    ps, ps
-                ),
-            )
-        else:
-            g, n = (
-                "as for (topic)",
-                "Sets the topic: what the rest of the sentence is about. Often implies contrast with other things.",
-            )
-    elif p == "も":
-        if neg_later:
-            g, n = (
-                "(not) even / (not) at all",
-                "With a negative later in the clause: 'not even one' / 'not in the slightest'.",
-            )
-        elif pk == "num":
-            g, n = "as many as", "After a number: emphasises that the amount is large."
-        else:
-            g, n = (
-                "also / too / even",
-                "Adds the item to something already mentioned ('X too'). Replaces は / が / を.",
-            )
-    elif p == "の":
-        if pk == "pred" and ns in ("を", "が", "は", "に", "で", "も"):
-            g, n = (
-                "(nominaliser)",
-                "Turns the verb phrase before it into a noun: 'the act of ~ / the fact that ~'.",
-            )
-        elif pk == "pred" and (
-            not nxt or ns in ("だ", "です", "か", "よ", "ね", "でしょう")
-        ):
-            g, n = (
-                "(explanation)",
-                "のだ / の?: gives or asks for an explanation — 'it's that…'.",
-            )
-        elif pk in ("noun", "num") and nk in ("pred", "te"):
-            g, n = (
-                "(subject in a describing clause)",
-                "Inside a clause that describes a noun, の can stand in for が: あどけなさの残る顔 = a face in which innocence remains.",
-            )
-        else:
-            g, n = (
-                "'s / of",
-                "Links two nouns: XのY = X's Y / Y of X. The first noun describes the second.",
-            )
-    elif p == "と":
-        if nxt and (nb.startswith(_QUOTE_VERBS) or ns.startswith(_QUOTE_VERBS)):
-            g, n = (
-                "(quote: that…)",
-                "Marks what is said, thought, or felt: ～と言う / 思う.",
-            )
-        elif pk == "adv":
-            g, n = (
-                "(manner)",
-                "After sound / manner words it makes an adverb: ぽたりと = with a drip.",
-            )
-        elif pk == "pred":
-            g, n = (
-                "when / whenever / if",
-                "After a plain verb: when A happens, B naturally follows.",
-            )
-        else:
-            g, n = (
-                "and / with",
-                "Joins a complete list (A and B), or marks a partner ('together with').",
-            )
-    elif p == "へ":
-        g, n = (
-            "toward / to",
-            "Marks direction. Like に, but stresses the direction rather than arrival.",
-        )
-    elif p == "より":
-        g, n = (
-            "than / from",
-            "Comparison: AよりB = B more than A. In formal writing also 'from'.",
-        )
-    elif p == "しか":
-        g, n = (
-            "only (しか…ない)",
-            "Always paired with a negative verb: 'nothing but / no more than'. Stronger and more limiting than だけ.",
-        )
-    elif p == "だけ":
-        g, n = (
-            "only / just",
-            "Limits to this one thing. Neutral, and used with positive verbs (unlike しか).",
-        )
-    elif p == "ばかり":
-        if _has_conj(prev, "Past"):
-            g, n = "just did", "た-form + ばかり: has just finished doing."
-        else:
-            g, n = (
-                "nothing but",
-                "Only this, and too much of it. Often sounds critical.",
-            )
-    elif p == "さえ":
-        g, n = "even", "Highlights an extreme example ('even X'). さえ…ば = 'if only'."
-    elif p == "こそ":
-        g, n = "precisely / it's X that", "Strong emphasis on the word before it."
-    elif p == "ので":
-        g, n = (
-            "because / since",
-            "Gives a reason in a softer, more objective way than から.",
-        )
-    elif p == "のに":
-        g, n = "even though", "Contrast with surprise or frustration: 'A, and yet B'."
-    elif p in ("けど", "けれど", "けれども"):
-        g, n = (
-            "but / although",
-            "Contrast. At the end of a sentence it softens it or leaves something unsaid.",
-        )
-    elif p == "ながら":
-        g, n = (
-            "while ~ing",
-            "Verb-stem + ながら: two actions at once. With states it can mean 'although'.",
-        )
-    elif p in ("ね", "よね"):
-        g, n = (
-            "right? / isn't it",
-            "Seeks agreement or shares a feeling with the listener.",
-        )
-    elif p == "よ":
-        g, n = "I tell you / you know", "Asserts something the listener may not know."
-    elif p == "か":
-        g, n = (
-            "? / or / whether",
-            "Sentence end: a question. Mid-sentence: 'or' or 'whether'.",
-        )
-    elif p == "かな":
-        g, n = "I wonder", "Wondering aloud; soft and casual."
-    elif p == "な":
-        if pk == "pred" and not nxt:
-            g, n = (
-                "don't! / huh",
-                "After a dictionary-form verb at the end: rough prohibition ('don't ~!'). Otherwise casual emphasis like ね.",
-            )
-        else:
-            g, n = (
-                "(casual emphasis)",
-                "Casual, often masculine; like ね said to oneself.",
-            )
-    elif p == "ぞ":
-        g, n = "(strong assertion)", "Forceful, masculine 'I'm telling you'."
-    elif p == "ぜ":
-        g, n = "(rough assertion)", "Casual, masculine 'you know / let's'."
-    elif p == "わ":
-        g, n = (
-            "(soft emphasis)",
-            "Feminine softening in standard speech; plain emphasis in Kansai or rough male speech.",
-        )
-    elif p == "さ":
-        g, n = "you know", "Casual filler / emphasis."
-    elif p == "って":
-        g, n = (
-            "(casual quote / topic)",
-            "Casual と or という ('said that / called'), or a topic marker like は ('speaking of ~').",
-        )
-    elif p == "や":
-        g, n = "and (among others)", "Incomplete list: A, B, and things like that."
-    elif p == "とか":
-        g, n = "and stuff like", "Casual incomplete list; also hedges ('or something')."
-    elif p == "など":
-        g, n = (
-            "etc. / things like",
-            "Ends an incomplete list; can sound modest or dismissive.",
-        )
-    elif p == "ほど":
-        g, n = (
-            "to the extent / about",
-            "Degree: 'so much that' or 'about'. ～ほど～ない = not as ~ as.",
-        )
-    elif p in ("くらい", "ぐらい"):
-        g, n = (
-            "about / at least",
-            "Approximate amount, or a minimum ('at least that much').",
-        )
-    elif p == "ずつ":
-        g, n = "each / at a time", "Even distribution: 一つずつ = one at a time."
-    elif p == "でも":
-        g, n = (
-            "even / or something",
-            "'Even X', or a soft suggestion 'X or something'. At the start of a sentence: 'but'.",
-        )
-    elif p == "なら":
-        g, n = (
-            "if (that's so) / as for",
-            "Conditional based on what was just said or known: 'if it's X, then…'.",
-        )
-    else:
-        return None
-    return g, n, extra
+
+class _Row:
+    """One left-column cell: an ichi.moe card or an uncovered gap, in clause reading order."""
+
+    __slots__ = (
+        "start",
+        "end",
+        "surface",
+        "card",
+        "card_idx",
+        "role",
+        "src",
+        "en",
+        "words",
+        "note",
+    )
+
+    def __init__(self, start, end, surface, card=None, card_idx=None):
+        self.start = start
+        self.end = end
+        self.surface = surface
+        self.card = card
+        self.card_idx = card_idx
+        self.role = "gap"
+        self.src = ""
+        self.en = ""
+        self.words = []  # (word, state) with state in "same" | "ins" | "del" | "carried"
+        self.note = ""
+
+
+class _Block:
+    """One bridging card: consecutive rows ending at a slot hand-off or a clause ending."""
+
+    __slots__ = ("rows", "slot", "target", "carried", "handoff")
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.slot = None
+        self.target = None
+        self.carried = []
+        self.handoff = False
+
+
+def _mecab_spans(clause, tokens):
+    # align MeCab tokens to clause char offsets with a moving cursor (same span rule as _reconcile_cards_with_mecab)
+    spans = []
+    for tok in tokens or ():
+        # skip token when tok.word is empty
+        # search clause from cursor for tok.word; skip token when not found
+        # append (idx, idx + len(word), tok.wordclass or "", list(tok.info or ())) and advance cursor
+        pass
+    return spans
+
+
+def _row_pos(row, spans):
+    # gather MeCab spans overlapping row.start..row.end
+    # collect pos1 values from span[2] and UniDic category tokens from span[3]
+    # track these UniDic categories in pos2:
+    #   格助詞, 係助詞, 副助詞, 接続助詞, 終助詞, 準体助詞, 並立助詞, 助動詞, 形状詞, 連体詞
+    # return (pos1_set, pos2_set); return two empty sets when no span overlaps
+    pass
+
+
+def _role(rows, i, spans):
+    # assign one internal role to rows[i] from UniDic category, clause position, and neighbors
+    # read row, prev non-gap row, next non-gap row, and next head row base
+    # read (pos1, pos2) from _row_pos(row, spans)
+
+    # gap and content anchors
+    # if row.card is None -> return "gap"
+    # if surface is もう -> return "anymore" when a later row in the clause is negative (_is_neg), else "already"
+    # if surface is こと and prev non-gap row is a pred card -> return "nominalizer"
+    # if _kind(card) in ("pred", "te") and surface is not in copula forms (だ/です/だった/でした/である) -> return "head"
+    # if 連体詞 in pos2 or surface in (この, その, あの, こんな, そんな, あんな) -> return "noun_link"
+    # if not _is_particle(card) and not (pos1 & {助詞, 助動詞}) -> return "content"
+
+    # の and casual ん
+    # if surface in (の, ん) and next non-gap surface in (だ, です, だった, でしょう) -> return "ending_explain"
+    # if surface is ん and _is_neg(card) -> return "head"
+    # if surface in (の, ん) and (準体助詞 in pos2 or next non-gap surface in (が, を, は, も)) -> return "nominalizer"
+    # if surface in (の, ん) and (終助詞 in pos2 or next non-gap row is None) -> return "ending_explain"
+    # if surface is の and next non-gap row is pred before a later noun -> return "doer_link"
+    # if surface in (の, ん) -> return "noun_link"
+
+    # topic, focus, and stacked markers
+    # if surface is には -> return "topic_target"
+    # if surface is は or surface in (では, とは, からは)
+    # if an earlier row in the clause already has role "topic" -> return "contrast"
+    # return "topic"
+    # if surface is って and next non-gap row is pred -> return "topic"
+    # if surface is も -> return "also"
+    # if surface in (だけ, しか, ばかり) -> return "only"
+
+    # case particles
+    # if surface is を -> return "path" when next head base is in _THROUGH_VERBS, else "object"
+    # if surface in (に, へ) and (助動詞 in pos2 or prev row has 形状詞 in pos2) -> return "adverb"
+    # if surface in (に, へ) -> return "target"
+    # if surface is で and 助動詞 in pos2 -> return "copula"
+    # if surface is で and prev non-gap row is None -> return "but"
+    # if surface is で -> return "place"
+    # if surface is が and (接続助詞 in pos2 or prev non-gap row is pred) -> return "but"
+    # if surface is が -> return "doer"
+    # if surface in (と, って) and next head base starts with _QUOTE_VERBS -> return "quote"
+    # if surface is と and prev non-gap row has _kind == "adv" -> return "adverb"
+    # if surface is と and prev non-gap row is pred -> return "cond"
+    # if surface in (と, や, とか) -> return "with_and"
+    # if surface is から and prev non-gap row is pred or copula -> return "because"
+    # if surface in (から, より) -> return "source"
+    # if surface is まで -> return "until"
+
+    # conjunctions, choice, and copulas
+    # if surface in (けど, けれど, けれども, のに) -> return "but"
+    # if surface is ので -> return "because"
+    # if surface is でも -> return "but" when prev non-gap row is None, else "also"
+    # if surface in (だ, です, だった, でした, である) -> return "copula"
+    # if surface is な and next non-gap row is noun (or 助動詞 in pos2) -> return "noun_link"
+    # if surface is か and next non-gap row is not None
+    # if prev non-gap row is pred -> return "embedded_q"
+    # return "or_choice"
+
+    # clause and sentence endings
+    # if surface in (ね, よね) -> return "ending_agree"
+    # if surface in (よ, ぞ, ぜ) -> return "ending_assert"
+    # if surface in (か, かな, かしら) -> return "ending_question"
+    # if surface is な and prev non-gap row is dictionary-form pred -> return "prohibit"
+    # if surface in (な, わ, さ) -> return "ending_emph"
+    # if surface in (んだ, のだ, んです, のです) -> return "ending_explain"
+
+    # fallback for unknown or malformed particles so the row still translates cleanly
+    # return "content"
+    pass
+
+
+def _split_rows(clause, cards):
+    # walk cards with a moving cursor so joined row surfaces always equal clause exactly
+    rows = []
+    for idx, card in enumerate(cards):
+        # skip card when surface is empty or not found at or after cursor
+        # if cursor < found index -> append gap _Row(cursor, found, clause[cursor:found])
+        # append card _Row(found, found + len(surface), surface, card=card, card_idx=idx)
+        # advance cursor to found + len(surface)
+        pass
+    # if cursor < len(clause) -> append trailing gap _Row(cursor, len(clause), clause[cursor:])
+    return rows
+
+
+def _blocks(rows):
+    # group reading-order rows into bridging cards without duplicating any Japanese
+    blocks = []
+    for i, row in enumerate(rows):
+        # open a new _Block when none is open and append row index i
+        # keep modifiers (noun_link, doer_link, nominalizer, content, already, anymore, adverb) open
+        # keep stacked particles inside one block when next non-gap row is also a slot or handoff role
+        # if row.role in _SLOT_ROLES and next non-gap row does not extend the particle stack
+        # set block.slot = row.role and close block
+        # if row.role in _HANDOFF_ROLES
+        # set block.handoff = True and close block
+        # if row.role == "gap" and row.surface contains any of "、。！？!?"
+        # close block
+        # keep trailing copula and ending rows attached to the head block before them
+        pass
+    # flush any open trailing block
+    # merge gap-only blocks into the preceding block; drop empty blocks
+    return blocks
+
+
+def _attach(blocks, rows):
+    # locate head blocks: every block index containing at least one row with role == "head"
+    for bi, block in enumerate(blocks):
+        # skip block when block.slot is None
+        # if block.slot in ("topic", "contrast", "topic_target")
+        # pick the last head block index > bi in this clause (main predicate)
+        # else
+        # pick the first head block index > bi in this clause
+        # if no head block exists after bi -> leave block.target = None (still waiting)
+        # else -> set block.target = target_idx and append bi to blocks[target_idx].carried
+        pass
+
+
+def _row_sources(clause, rows, blocks, mode):
+    # compute row.src (the Japanese substring each row translates) for "local" or "cascade" mode
+    for bi, block in enumerate(blocks):
+        # in "local" mode -> span_start = rows[block.rows[0]].start
+        # in "cascade" mode -> walk block.carried transitively to the earliest carried block's first row start
+        for ri in block.rows:
+            # if rows[ri].role == "gap" -> copy previous row's src in this block (or "")
+            # else -> set rows[ri].src = clause[span_start : rows[ri].end] stripped of trailing 、 and spaces
+            pass
+
+
+def _word_diff(prev_en, en):
+    # tokenize prev_en and en on whitespace; compare lowercase tokens stripped of edge punctuation
+    # run difflib.SequenceMatcher(a=prev_norm, b=en_norm, autojunk=False)
+    # if prev_en is empty -> return every word in en as (word, "ins")
+    # equal opcodes -> emit words from en as "same"
+    # insert opcodes -> emit words from en as "ins"
+    # delete opcodes -> emit words from prev_en as "del"
+    # replace opcodes -> emit deleted words from prev_en as "del", then inserted words from en as "ins"
+    # return list of (word, state)
+    pass
+
+
+def _note(rows, ri, blocks, bi, mode):
+    # build the concise live-word note shown beneath row ri's English
+    # look up template in _ROLE_NOTES by rows[ri].role; return "" when absent
+    # compute {left}: English of nearest earlier non-gap row in the same block with trailing " …" stripped
+    # compute {right}: rows[ri].en with trailing " …" stripped
+    # compute {filled}: final English of each block in blocks[bi].carried joined with " · "
+    # format template safely; skip empty {filled} on head rows with no carried slots
+    # if rows[ri].role == "head" and _is_neg(rows[ri].card) -> append "; ない flips it to negative"
+    # if ri is the closing slot row of blocks[bi]
+    # if mode == "local" and blocks[bi].target is not None
+    # look up {recv}: English of the first head row in blocks[target]
+    # append " — waits for: {recv}"
+    # if blocks[bi].target is None -> append " — nothing receives it yet"
+    # return final note string
+    pass
+
+
+def _swap_variants(clause, rows, blocks):
+    # generate particle-swap clauses for slots still waiting at clause end (max 2 waiting slots)
+    out = []
+    for bi, block in enumerate(blocks):
+        # skip when block.target is not None or block.slot not in _SWAP_ELIGIBLE_ROLES
+        # take slot row index = last non-gap row in block.rows and its surface p
+        # for alt in _SWAP_PARTICLES skipping p: splice alt into clause at row.start..row.end
+        # append (slot_ri, list of (alt, swapped_clause))
+        # stop after 2 waiting slots so the translation batch stays bounded
+        pass
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1186,12 +1211,14 @@ class MyCishu(cishubase):
         self._cache_lock = threading.Lock()
         self._inflight = {}
         self._prefetch_gen = 0
+        # initialize self._mecab_cache = {} and self._bridge_cache = {} for bridging-card reuse
 
     def _opt(self, key, default):
         cfg = self.rawconfig if isinstance(self.rawconfig, dict) else {}
         raw = cfg.get(key, default)
         if raw is None:
             raw = default
+        # if key == "bridge_mode" -> return "local" when raw == "local", else "cascade"
         if key == "font_size":
             try:
                 return max(10, min(28, int(raw)))
@@ -1243,6 +1270,8 @@ class MyCishu(cishubase):
             self._opt("line_height", LINE_HEIGHT),
             self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
             self._opt("audio_plays_context", AUDIO_PLAYS_CONTEXT),
+            # include self._opt("bridge_mode", BRIDGE_MODE) and bool(getattr(_BATCH, "on", False))
+            # so interactive bridging HTML and batch-rendered classic block HTML never share one cache slot
             str(self.rawconfig),
         )
 
@@ -1435,6 +1464,59 @@ class MyCishu(cishubase):
                     self._tr_cache[t] = v
         return res
 
+    @contextlib.contextmanager
+    def batch_render(self):
+        # mark current thread as a Sentence Breakdown batch caller so search() emits compact block HTML
+        # save previous getattr(_BATCH, "on", False), set _BATCH.on = True, yield, restore in finally
+        yield
+
+    def _mecab_tokens(self, clause):
+        # return cached tokens from self._mecab_cache under self._cache_lock when present
+        # look up gobject.base.mecab_ the same way _reconcile_cards_with_mecab does
+        # call mecab_inst.safeparse(clause); return [] when MeCab is unavailable or raises
+        # clear _mecab_cache when len > 32, store clause -> tokens, and return tokens
+        pass
+
+    def _translate_batch(self, texts):
+        """Translate many short strings in as few gtx requests as possible, with cache."""
+        # dedupe non-empty texts in order; serve hits from self._tr_cache under self._cache_lock
+        # pack misses into newline-joined groups capped at 1500 URL-encoded chars each (gtx GET URL limit)
+        # run one _gtx call per group on parallel daemon threads and join each with a 5 second timeout
+        # split each group result on "\n"; if line count matches group length, map line k to text k
+        # if line count mismatches or result is empty -> fall back to self._translate(group) for that group
+        # store non-empty results in self._tr_cache (clear when len > 256) and return dict text -> English
+        pass
+
+    def _bridge(self, clause, cards, mode):
+        """Build bridging-card data for one clause: rows, blocks, live English, diffs, and swaps."""
+        # return cached dict from self._bridge_cache keyed (clause, mode) under self._cache_lock when present
+
+        # build clause structure
+        # rows = _split_rows(clause, cards)
+        # spans = _mecab_spans(clause, self._mecab_tokens(clause))
+        # set row.role = _role(rows, i, spans) for every row index i
+        # blocks = _blocks(rows); _attach(blocks, rows); _row_sources(clause, rows, blocks, mode)
+        # swap_specs = _swap_variants(clause, rows, blocks)
+
+        # fetch translations in one _translate_batch call: clause + all row.src + all swap clauses
+        # clause_en = tr.get(clause, "")
+
+        # fill per-row English and diffs
+        for bi, block in enumerate([]):
+            # prev_en starts empty for each block
+            # if mode == "cascade" and block.carried
+            # seed prev_en with carried blocks' final English joined by a single space
+            # mark carried tokens matched as "same" in the first head row as state "carried"
+            for ri in block.rows:
+                # gap rows copy prev_en and leave words empty
+                # card rows set row.en = tr.get(row.src, "") and row.words = _word_diff(prev_en, row.en)
+                # advance prev_en = row.en when row.en is non-empty
+                pass
+        # set row.note = _note(rows, ri, blocks, bi, mode) for every row in every block
+        # filter swap_specs to variants whose translated English differs from clause_en (max 2 per waiting slot)
+        # store result dict {rows, blocks, clause_en, swaps} in _bridge_cache (clear when len > 32) and return it
+        pass
+
     def _cards(self, clause):
         with self._cache_lock:
             if clause in self._clause_cache:
@@ -1503,7 +1585,8 @@ class MyCishu(cishubase):
                     if clause in self._clause_cache or clause in self._inflight:
                         continue
                 try:
-                    self._cards(clause)
+                    cards = self._cards(clause)
+                    # if cards and self._prefetch_gen == my_gen -> warm self._bridge(clause, cards, self._opt("bridge_mode", BRIDGE_MODE))
                 except Exception:
                     pass
 
@@ -1921,38 +2004,12 @@ class MyCishu(cishubase):
     def _render_particle(
         self, word, sentence, p, prev, nxt, after, cards, lo, hi, offset=None
     ):
-        info = _particle_info(p, prev, nxt, after)
-        card = cards[lo]
-        L, R = self._window(cards, lo, hi, particle=p)
-        context_text = (
-            "".join(c["surface"] for c in cards[L : R + 1])
-            if (L, R) != (lo, hi)
-            else ""
-        )
-        tr = self._translate([context_text] if context_text else [])
-        self._remember_tts(word, sentence, context_text or p, offset=offset)
-
-        out = [self._wrap_open()]
-        if info:
-            g, n, extra = info
-            out.append(
-                '<div><b style="font-size:1.15em">{}</b> <span style="opacity:.6">particle</span> · <b>{}</b></div>'.format(
-                    html.escape(p), html.escape(g)
-                )
-            )
-            out.append("<div>{}</div>".format(html.escape(n)))
-            if extra:
-                out.append(
-                    '<div style="opacity:.85">{}</div>'.format(html.escape(extra))
-                )
-        else:
-            out.append(
-                '<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p))
-            )
-            out.append("<div>{}</div>".format(self._senses_html(card["senses"])))
-        out.append(self._context_html(cards, L, R, lo, hi, tr))
-        out.append("</div>")
-        return "".join(out)
+        # fallback renderer for isolated particle lookups (no multi-card clause or batch_render active)
+        # remove all _particle_info() calls and canned textbook prose
+        # build context_text from self._window(cards, lo, hi, particle=p) and translate [context_text]
+        # call self._remember_tts(word, sentence, context_text or p, offset=offset)
+        # render headword p (bold 1.15em) + _senses_html(cards[lo]["senses"], limit=2) + _context_html
+        pass
 
     def _render_word(self, word, sentence, cards, i, offset=None):
         c = cards[i]
@@ -1990,63 +2047,54 @@ class MyCishu(cishubase):
         return "".join(out)
 
     def _render_selection(self, word, sentence, cards, lo, hi, offset=None):
-        L, R = self._window(cards, lo, hi)
-        context_text = (
-            "".join(c["surface"] for c in cards[L : R + 1])
-            if (L, R) != (lo, hi)
-            else ""
-        )
-        tr = self._translate([word, context_text] if context_text else [word])
-        self._remember_tts(word, sentence, context_text or word, offset=offset)
+        # fallback renderer for multi-card selections when batch_render is active or bridging is unavailable
+        # keep head_html = _ruby_align_cards(word, cards[lo : hi + 1]) + " → " + bold en
+        # iterate cards[lo..hi]: render _form_html + _verb_badge_html + _conj_button_html for verbs/inflected cards
+        # drop canned _particle_info() rows; for particles show _senses_html(c["senses"], limit=1) only if present
+        # append _context_html(cards, L, R, lo, hi, tr) and close wrapper
+        pass
+
+    def _render_bridge(self, word, sentence, clause, cards, lo, hi, offset=None):
+        """Render clause-top context translation plus reading-order bridging cards without duplicate left text."""
+        # mode = self._opt("bridge_mode", BRIDGE_MODE)
+        # data = self._bridge(clause, cards, mode)
+        # call self._remember_tts(word, sentence, clause, offset=offset)
+        # if clause_en and all row.en are empty -> fall back to _render_word or _render_selection
+
+        # compute focus_rows = {ri | rows[ri].card_idx in lo..hi}
+        # compute focus_blocks = blocks containing a focus row; in "cascade" mode also add each focus block's target
 
         out = [self._wrap_open()]
-        en = tr.get(word, "")
+        # embed scoped <style> hiding .bc-jp inside open <details> summaries (details[open]>summary .bc-jp{display:none})
+        #   so open cards never duplicate Japanese between the summary header and left table column
+        # render top context header pinned first:
+        #   _LABEL.format("context") + _ruby_align_cards(clause, cards) + (" → <b>clause_en</b>" if clause_en)
 
-        head_html = _ruby_align_cards(word, cards[lo : hi + 1])
-        out.append(
-            '<div><b style="font-size:1.15em">{}</b>{}</div>'.format(
-                head_html, " → <b>{}</b>".format(html.escape(en)) if en else ""
-            )
-        )
-        for j in range(lo, hi + 1):
-            c = cards[j]
-            if _is_particle(c):
-                info = _particle_info(
-                    c["surface"],
-                    cards[j - 1] if j else None,
-                    cards[j + 1] if j + 1 < len(cards) else None,
-                    cards[j + 1 :],
-                )
-                if info:
-                    out.append(
-                        "<div>{}<b>{}</b> — {}</div>".format(
-                            _LABEL.format("particle"),
-                            html.escape(c["surface"]),
-                            html.escape(info[0] + ": " + info[1]),
-                        )
-                    )
-                    continue
-            form = self._form_html(c)
-            vcls = _verb_class(c)
-            if form:
-                out.append(
-                    "<div>{}{}{}{}</div>".format(
-                        _LABEL.format("form"),
-                        form,
-                        _verb_badge_html(vcls),
-                        _conj_button_html(c),
-                    )
-                )
-            elif vcls:
-                out.append(
-                    "<div>{}<b>{}</b>{}{}</div>".format(
-                        _LABEL.format("verb"),
-                        html.escape(c["surface"]),
-                        _verb_badge_html(vcls),
-                        _conj_button_html(c),
-                    )
-                )
-        out.append(self._context_html(cards, L, R, lo, hi, tr))
+        for bi, block in enumerate([]):
+            # render each block as <details> (open attribute set when bi in focus_blocks, collapsed otherwise)
+            # style block with 6px top margin, 2px solid left accent rail, 6px left padding
+            # summary line (clickable cursor): <span class="bc-jp">joined _ruby_html of block rows</span>
+            #   followed by " → " + block's final English (plain weight)
+            # in "cascade" mode when block.carried is non-empty
+            # render dim carry-in line (opacity .55, font-size .85em): "carries in: " + carried final English joined by " · "
+            # render 2-column table (width 100%, border-collapse) that reflows English to popup width without horizontal scroll
+            for ri in block.rows:
+                # left cell (white-space nowrap, vertical-align top, right padding 10px):
+                #   _ruby_html(row.surface, card reading, underline=(ri in focus_rows))
+                #   for head/verb rows append _verb_badge_html(_verb_class(card)) and _conj_button_html(card)
+                # right cell (width 100%, word-wrap break-word):
+                #   gap rows -> leave empty
+                #   card rows -> render row.words: "ins" as <b>, "del" as <s style="opacity:.6">,
+                #     "carried" as <span style="opacity:.55">, "same" plain (all html-escaped)
+                #   if ri is the block's slot row and block.slot is open -> append " …"
+                #   if row.note is non-empty -> second line inside right cell (.85em, opacity .72)
+                #   if ri in focus_rows and card has _form_html or senses -> subtle subline (.82em, opacity .68)
+                #     with form chain and concise gloss (_senses_html(card["senses"], limit=1))
+                pass
+
+        # footer "waiting" section (rendered only when at least one block has block.slot and block.target is None)
+        # for each waiting block: render _LABEL.format("waiting") + block's final English + " — nothing receives it"
+        # underneath each waiting block with swaps: render up to 2 lines "with {alt} → {variant_en}" (.88em, opacity .85)
         out.append("</div>")
         return "".join(out)
 
@@ -2078,6 +2126,10 @@ class MyCishu(cishubase):
 
         lo, hi = hit
         n = len(cards)
+
+        # route interactive lookups with sentence context and >1 card to bridging cards
+        # if sentence and len(cards) > 1 and not getattr(_BATCH, "on", False)
+        # return self._render_bridge(word, sentence, clause, cards, lo, hi, offset=offset)
 
         if lo != hi:  # drag-selection spanning several chunks (e.g. にしか見えない)
             return self._render_selection(word, sentence, cards, lo, hi, offset=offset)

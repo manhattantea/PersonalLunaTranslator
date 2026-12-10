@@ -620,6 +620,8 @@ def _run_cishu_block(wrapper, internal, block_text: str, sentence: str) -> str:
             except Exception:
                 suppressed = False
         try:
+            # if internal provides batch_render(), enter it around wrapper.search(...) so classic
+            # phrase-block mode keeps compact per-block HTML instead of full bridging-card tables
             res = wrapper.search(block_text, sentence=sentence)
             return res if isinstance(res, str) else ""
         except Exception:
