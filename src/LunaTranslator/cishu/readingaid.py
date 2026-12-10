@@ -635,229 +635,558 @@ class _Block:
         self.handoff = False
 
 
+_POS2_CATEGORIES = {
+    "格助詞",
+    "係助詞",
+    "副助詞",
+    "接続助詞",
+    "終助詞",
+    "準体助詞",
+    "並立助詞",
+    "助動詞",
+    "形状詞",
+    "連体詞",
+}
+_COPULAS = {"だ", "です", "だった", "でした", "である"}
+_EXPLAIN_ENDINGS = {"んだ", "のだ", "んです", "のです"}
+_PUNCT_BREAK = "、。！？!?"
+_NORM_STRIP = ".,!?;:\"'()[]{}…—–-"
+
+
 def _mecab_spans(clause, tokens):
-    # align MeCab tokens to clause char offsets with a moving cursor (same span rule as _reconcile_cards_with_mecab)
     spans = []
+    cursor = 0
     for tok in tokens or ():
-        # skip token when tok.word is empty
-        # search clause from cursor for tok.word; skip token when not found
-        # append (idx, idx + len(word), tok.wordclass or "", list(tok.info or ())) and advance cursor
-        pass
+        word = getattr(tok, "word", "") or ""
+        if not word:
+            continue
+        idx = clause.find(word, cursor)
+        if idx < 0:
+            continue
+        raw_info = getattr(tok, "info", None)
+        info = list(raw_info) if isinstance(raw_info, (list, tuple, set)) else []
+        spans.append((idx, idx + len(word), getattr(tok, "wordclass", "") or "", info))
+        cursor = idx + len(word)
     return spans
 
 
 def _row_pos(row, spans):
-    # gather MeCab spans overlapping row.start..row.end
-    # collect pos1 values from span[2] and UniDic category tokens from span[3]
-    # track these UniDic categories in pos2:
-    #   格助詞, 係助詞, 副助詞, 接続助詞, 終助詞, 準体助詞, 並立助詞, 助動詞, 形状詞, 連体詞
-    # return (pos1_set, pos2_set); return two empty sets when no span overlaps
-    pass
+    pos1 = set()
+    pos2 = set()
+    for a, b, wc, info in spans:
+        if a < row.end and b > row.start:
+            if wc:
+                pos1.add(wc)
+                if wc in _POS2_CATEGORIES:
+                    pos2.add(wc)
+            for item in info:
+                if item in _POS2_CATEGORIES:
+                    pos2.add(item)
+    return pos1, pos2
+
+
+def _is_dict_form_pred(card):
+    if _kind(card) != "pred" or _is_neg(card):
+        return False
+    conj = card.get("conj") or []
+    if not conj:
+        return True
+    return all(
+        p[0].startswith("Non-past") and not p[1] and not p[2]
+        for alts in conj
+        for p in alts
+    )
 
 
 def _role(rows, i, spans):
-    # assign one structural role to rows[i] from UniDic category, clause position, and neighbors
-    # lexical subdefinitions (fine prepositions and polysemous verb senses) come from live translation diffs
-    # read row, prev non-gap row, next non-gap row, next head row (card + base), and whether any later row is _is_neg
-    # read (pos1, pos2) from _row_pos(row, spans)
+    row = rows[i]
+    card = row.card
+    if card is None:
+        return "gap"
 
-    # gap, prefixes, and content anchors
-    # if row.card is None -> return "gap"
-    # if surface is お and (接頭辞 in pos1 or next non-gap row is noun) -> return "polite_prefix"
-    # if surface is もう -> return "anymore" when a later row is negative (_is_neg), else "already"
-    # if surface is まだ -> return "not_yet" when a later row is negative (_is_neg), else "still"
-    # if surface is という -> return "noun_link" when next non-gap row is noun, else "quote"
-    # if surface in (こと, もの, もん) and prev non-gap row is pred
-    #   if next non-gap row is None or copula (だ/です/だった/でしょう) -> return "ending_explain"
-    #   return "nominalizer"
-    # if surface is ような or (surface is みたい and next non-gap surface is な) -> return "simile_link"
-    # if surface is ように or (surface is みたい and next non-gap row is pred) -> return "simile_adv"
-    # if surface is みたい -> return "conjecture"
-    # if surface in (じゃない, ではない) -> return "neg_copula"
-    # if surface in (だろう, でしょう) -> return "conjecture"
-    # if surface is だから -> return "so_therefore"
-    # if surface is ですか -> return "ending_question"
-    # if _kind(card) in ("pred", "te") and surface is not in copula forms (だ/です/だった/でした/である) -> return "head"
-    # if 連体詞 in pos2 or surface in (この, その, あの, こんな, そんな, あんな) -> return "noun_link"
-    # if not _is_particle(card) and not (pos1 & {助詞, 助動詞}) -> return "content"
+    surface = row.surface
+    prev_row = next(
+        (rows[j] for j in range(i - 1, -1, -1) if rows[j].card is not None), None
+    )
+    next_i = next(
+        (j for j in range(i + 1, len(rows)) if rows[j].card is not None), None
+    )
+    next_row = rows[next_i] if next_i is not None else None
+    next_head = next(
+        (
+            r
+            for r in rows[i + 1 :]
+            if r.card is not None
+            and _kind(r.card) in ("pred", "te")
+            and r.surface not in _COPULAS
+            and r.surface not in _EXPLAIN_ENDINGS
+        ),
+        None,
+    )
+    next_head_card = next_head.card if next_head is not None else None
+    next_head_base = _base(next_head_card) if next_head_card is not None else ""
+    has_later_neg = any(r.card is not None and _is_neg(r.card) for r in rows[i + 1 :])
+    pos1, pos2 = _row_pos(row, spans)
+    prev_kind = _kind(prev_row.card) if prev_row is not None else None
+    next_kind = _kind(next_row.card) if next_row is not None else None
 
-    # の and casual ん
-    # if surface in (の, ん) and next non-gap surface in (だ, です, だった, でしょう) -> return "ending_explain"
-    # if surface is ん and _is_neg(card) -> return "head"
-    # if surface in (の, ん) and (準体助詞 in pos2 or next non-gap surface in (が, を, は, も)) -> return "nominalizer"
-    # if surface in (の, ん) and (終助詞 in pos2 or next non-gap row is None)
-    #   if trailing gap after row contains "?" or "？" -> return "ending_question"
-    #   return "ending_explain"
-    # if surface is の and next non-gap row is pred before a later noun -> return "doer_link"
-    # if surface in (の, ん) -> return "noun_link"
+    if surface == "お" and ("接頭辞" in pos1 or next_kind == "noun"):
+        return "polite_prefix"
+    if surface == "もう":
+        return "anymore" if has_later_neg else "already"
+    if surface == "まだ":
+        return "not_yet" if has_later_neg else "still"
+    if surface == "という":
+        return "noun_link" if next_kind == "noun" else "quote"
+    if surface in ("こと", "もの", "もん") and prev_kind in ("pred", "te"):
+        if next_row is None or next_row.surface in ("だ", "です", "だった", "でしょう"):
+            return "ending_explain"
+        return "nominalizer"
+    if surface == "ような" or (
+        surface == "みたい" and next_row is not None and next_row.surface == "な"
+    ):
+        return "simile_link"
+    if surface == "ように" or (surface == "みたい" and next_kind in ("pred", "te")):
+        return "simile_adv"
+    if surface == "みたい":
+        return "conjecture"
+    if surface in ("じゃない", "ではない"):
+        return "neg_copula"
+    if surface in ("だろう", "でしょう"):
+        return "conjecture"
+    if surface == "だから":
+        return "so_therefore"
+    if surface == "ですか":
+        return "ending_question"
+    if surface in _EXPLAIN_ENDINGS:
+        return "ending_explain"
+    if _kind(card) in ("pred", "te") and surface not in _COPULAS:
+        return "head"
+    if "連体詞" in pos2 or surface in (
+        "この",
+        "その",
+        "あの",
+        "こんな",
+        "そんな",
+        "あんな",
+    ):
+        return "noun_link"
+    if not _is_particle(card) and not (pos1 & {"助詞", "助動詞"}):
+        return "content"
 
-    # topic, focus, and stacked markers
-    # if surface is には -> return "topic_target"
-    # if surface is では and prev non-gap row is None -> return "so_therefore"
-    # if surface in (とは, なんて) and next non-gap row is None -> return "surprise"
-    # if surface in (は, では, とは, からは, なんて)
-    #   if an earlier row in the clause already has role "topic" -> return "contrast"
-    #   return "topic"
-    # if surface is だって
-    #   if prev non-gap row is None -> return "because"
-    #   if next non-gap row is None -> return "hearsay"
-    #   return "also"
-    # if surface is って
-    #   if next non-gap row is None -> return "hearsay"
-    #   if next head base starts with _QUOTE_VERBS -> return "quote"
-    #   if next non-gap row is pred -> return "topic"
-    #   return "quote"
-    # if surface is も -> return "not_even" when a later row is _is_neg, else "also"
-    # if surface in (だけ, しか, ばかり) -> return "only"
+    if (
+        surface in ("の", "ん")
+        and next_row is not None
+        and next_row.surface
+        in (
+            "だ",
+            "です",
+            "だった",
+            "でしょう",
+        )
+    ):
+        return "ending_explain"
+    if surface == "ん" and _is_neg(card):
+        return "head"
+    if surface in ("の", "ん") and (
+        "準体助詞" in pos2
+        or (next_row is not None and next_row.surface in ("が", "を", "は", "も"))
+    ):
+        return "nominalizer"
+    if surface in ("の", "ん") and ("終助詞" in pos2 or next_row is None):
+        trail_end = next_i if next_i is not None else len(rows)
+        if any(
+            ("?" in r.surface or "？" in r.surface)
+            for r in rows[i + 1 : trail_end]
+            if r.card is None
+        ):
+            return "ending_question"
+        return "ending_explain"
+    if (
+        surface == "の"
+        and next_kind in ("pred", "te")
+        and next_i is not None
+        and any(
+            r.card is not None and _kind(r.card) in ("noun", "num")
+            for r in rows[next_i + 1 :]
+        )
+    ):
+        return "doer_link"
+    if surface in ("の", "ん"):
+        return "noun_link"
 
-    # case particles (structural verb-frame subdefinitions)
-    # if surface is を
-    #   if next head card has _has_conj("Causative") -> return "causee"
-    #   if next head base is in _THROUGH_VERBS -> return "path"
-    #   return "object"
-    # if surface in (に, へ)
-    #   if 助動詞 in pos2 or prev row has 形状詞 in pos2 -> return "adverb"
-    #   if next head card has _has_conj("Passive") -> return "agent"
-    #   if next head card has _has_conj("Causative") -> return "causee"
-    #   if prev non-gap row is pred and next head base starts with _MOVE_VERBS -> return "purpose"
-    #   if next head base in (なる, 成る, する, 為る) -> return "outcome"
-    #   return "target"
-    # if surface is で and 助動詞 in pos2 -> return "copula"
-    # if surface is で and prev non-gap row is None -> return "so_therefore"
-    # if surface is で -> return "place"
-    # if surface is が and (接続助詞 in pos2 or prev non-gap row is pred) -> return "but"
-    # if surface is が -> return "doer"
-    # if surface is と and next head base starts with _QUOTE_VERBS -> return "quote"
-    # if surface is と and prev non-gap row has _kind == "adv" -> return "adverb"
-    # if surface is と and prev non-gap row is pred -> return "cond"
-    # if surface in (と, や, とか) -> return "with_and"
-    # if surface is から and prev non-gap row has _kind == "te" -> return "after_te"
-    # if surface is から and prev non-gap row is pred or copula -> return "because"
-    # if surface is から -> return "source"
-    # if surface is より -> return "compare"
-    # if surface is まで -> return "until"
+    if surface == "には":
+        return "topic_target"
+    if surface == "では" and prev_row is None:
+        return "so_therefore"
+    if surface in ("とは", "なんて") and next_row is None:
+        return "surprise"
+    if surface in ("は", "では", "とは", "からは", "なんて"):
+        if any(r.role == "topic" for r in rows[:i]):
+            return "contrast"
+        return "topic"
+    if surface == "だって":
+        if prev_row is None:
+            return "because"
+        if next_row is None:
+            return "hearsay"
+        return "also"
+    if surface == "って":
+        if next_row is None:
+            return "hearsay"
+        if next_head_base.startswith(_QUOTE_VERBS):
+            return "quote"
+        if next_kind in ("pred", "te"):
+            return "topic"
+        return "quote"
+    if surface == "も":
+        return "not_even" if has_later_neg else "also"
+    if surface in ("だけ", "しか", "ばかり"):
+        return "only"
 
-    # conjunctions, conditionals, choice, and copulas
-    # if surface is し and prev non-gap row is pred or copula -> return "list_reason"
-    # if surface is なら -> return "conditional"
-    # if surface in (けど, けれど, けれども, のに) -> return "but"
-    # if surface is ので -> return "because"
-    # if surface is でも -> return "but" when prev non-gap row is None, else "also"
-    # if surface in (だ, です, だった, でした, である) -> return "copula"
-    # if surface is な and next non-gap row is noun (or 助動詞 in pos2) -> return "noun_link"
-    # if surface is か and next non-gap row is not None
-    #   if prev non-gap row is pred -> return "embedded_q"
-    #   return "or_choice"
+    if surface == "を":
+        if _has_conj(next_head_card, "Causative"):
+            return "causee"
+        if next_head_base in _THROUGH_VERBS:
+            return "path"
+        return "object"
+    if surface in ("に", "へ"):
+        prev_pos2 = _row_pos(prev_row, spans)[1] if prev_row is not None else set()
+        if "助動詞" in pos2 or "形状詞" in prev_pos2:
+            return "adverb"
+        if _has_conj(next_head_card, "Passive"):
+            return "agent"
+        if _has_conj(next_head_card, "Causative"):
+            return "causee"
+        if prev_kind in ("pred", "te") and next_head_base.startswith(_MOVE_VERBS):
+            return "purpose"
+        if next_head_base in ("なる", "成る", "する", "為る"):
+            return "outcome"
+        return "target"
+    if surface == "で":
+        if "助動詞" in pos2:
+            return "copula"
+        if prev_row is None:
+            return "so_therefore"
+        return "place"
+    if surface == "が":
+        if (
+            "接続助詞" in pos2
+            or prev_kind in ("pred", "te")
+            or (
+                prev_row is not None
+                and prev_row.role in ("copula", "neg_copula", "conjecture")
+            )
+        ):
+            return "but"
+        return "doer"
+    if surface == "と":
+        if next_head_base.startswith(_QUOTE_VERBS):
+            return "quote"
+        if prev_kind == "adv":
+            return "adverb"
+        if prev_kind in ("pred", "te"):
+            return "cond"
+        return "with_and"
+    if surface in ("や", "とか"):
+        return "with_and"
+    if surface == "から":
+        if prev_kind == "te":
+            return "after_te"
+        if prev_kind == "pred" or (
+            prev_row is not None
+            and prev_row.role in ("copula", "neg_copula", "conjecture")
+        ):
+            return "because"
+        return "source"
+    if surface == "より":
+        return "compare"
+    if surface == "まで":
+        return "until"
 
-    # clause and sentence endings
-    # if surface in (ね, よね) -> return "ending_agree"
-    # if surface in (よ, ぞ, ぜ) -> return "ending_assert"
-    # if surface in (か, かな, かしら) -> return "ending_question"
-    # if surface is な and prev non-gap row is dictionary-form pred -> return "prohibit"
-    # if surface in (な, わ, さ) -> return "ending_emph"
-    # if surface in (んだ, のだ, んです, のです) -> return "ending_explain"
+    if surface == "し" and (
+        prev_kind in ("pred", "te")
+        or (
+            prev_row is not None
+            and prev_row.role in ("copula", "neg_copula", "conjecture")
+        )
+    ):
+        return "list_reason"
+    if surface == "なら":
+        return "conditional"
+    if surface in ("けど", "けれど", "けれども", "のに"):
+        return "but"
+    if surface == "ので":
+        return "because"
+    if surface == "でも":
+        return "but" if prev_row is None else "also"
+    if surface in _COPULAS:
+        return "copula"
+    if surface == "な" and (next_kind in ("noun", "num") or "助動詞" in pos2):
+        return "noun_link"
+    if surface == "か" and next_row is not None:
+        return "embedded_q" if prev_kind in ("pred", "te") else "or_choice"
 
-    # fallback for unknown or malformed particles so the row still translates cleanly
-    # return "content"
-    pass
+    if surface in ("ね", "よね"):
+        return "ending_agree"
+    if surface in ("よ", "ぞ", "ぜ"):
+        return "ending_assert"
+    if surface in ("か", "かな", "かしら"):
+        return "ending_question"
+    if surface == "な" and prev_row is not None and _is_dict_form_pred(prev_row.card):
+        return "prohibit"
+    if surface in ("な", "わ", "さ"):
+        return "ending_emph"
+
+    return "content"
 
 
 def _split_rows(clause, cards):
-    # walk cards with a moving cursor so joined row surfaces always equal clause exactly
     rows = []
+    cursor = 0
     for idx, card in enumerate(cards):
-        # skip card when surface is empty or not found at or after cursor
-        # if cursor < found index -> append gap _Row(cursor, found, clause[cursor:found])
-        # append card _Row(found, found + len(surface), surface, card=card, card_idx=idx)
-        # advance cursor to found + len(surface)
-        pass
-    # if cursor < len(clause) -> append trailing gap _Row(cursor, len(clause), clause[cursor:])
+        surface = card.get("surface") or ""
+        if not surface:
+            continue
+        found = clause.find(surface, cursor)
+        if found < 0:
+            continue
+        if cursor < found:
+            rows.append(_Row(cursor, found, clause[cursor:found]))
+        rows.append(_Row(found, found + len(surface), surface, card=card, card_idx=idx))
+        cursor = found + len(surface)
+    if cursor < len(clause):
+        rows.append(_Row(cursor, len(clause), clause[cursor:]))
     return rows
 
 
 def _blocks(rows):
-    # group reading-order rows into bridging cards without duplicating any Japanese
-    blocks = []
+    raw_blocks = []
+    cur = None
+    stack_extenders = _SLOT_ROLES | _HANDOFF_ROLES
     for i, row in enumerate(rows):
-        # open a new _Block when none is open and append row index i
-        # keep modifiers (noun_link, doer_link, nominalizer, simile_link, polite_prefix, content, already, anymore, still, not_yet, adverb) open
-        # keep stacked particles inside one block when next non-gap row is also a slot or handoff role
-        # if row.role in _SLOT_ROLES and next non-gap row does not extend the particle stack
-        #   set block.slot = row.role and close block
-        # if row.role in _HANDOFF_ROLES
-        #   set block.handoff = True and close block
-        # if row.role == "gap" and row.surface contains any of "、。！？!?"
-        #   close block
-        # keep trailing copula, neg_copula, conjecture, hearsay, surprise, and ending rows attached to the head block before them
-        pass
-    # flush any open trailing block
-    # merge gap-only blocks into the preceding block; drop empty blocks
+        if cur is None:
+            cur = _Block([])
+        cur.rows.append(i)
+        next_non_gap = next(
+            (rows[j] for j in range(i + 1, len(rows)) if rows[j].role != "gap"),
+            None,
+        )
+        if row.role in _SLOT_ROLES:
+            if next_non_gap is None or next_non_gap.role not in stack_extenders:
+                cur.slot = row.role
+                raw_blocks.append(cur)
+                cur = None
+        elif row.role in _HANDOFF_ROLES:
+            cur.handoff = True
+            raw_blocks.append(cur)
+            cur = None
+        elif row.role == "gap" and any(ch in row.surface for ch in _PUNCT_BREAK):
+            raw_blocks.append(cur)
+            cur = None
+    if cur is not None:
+        raw_blocks.append(cur)
+
+    blocks = []
+    leading_gaps = []
+    for block in raw_blocks:
+        if not block.rows:
+            continue
+        if all(rows[ri].role == "gap" for ri in block.rows):
+            if blocks:
+                blocks[-1].rows.extend(block.rows)
+            else:
+                leading_gaps.extend(block.rows)
+        else:
+            if leading_gaps:
+                block.rows = leading_gaps + block.rows
+                leading_gaps = []
+            blocks.append(block)
+    if leading_gaps:
+        blocks.append(_Block(leading_gaps))
     return blocks
 
 
 def _attach(blocks, rows):
-    # locate head blocks: every block index containing at least one row with role == "head"
+    head_blocks = [
+        bi
+        for bi, block in enumerate(blocks)
+        if any(rows[ri].role == "head" for ri in block.rows)
+    ]
     for bi, block in enumerate(blocks):
-        # skip block when block.slot is None
-        # if block.slot in ("topic", "contrast", "topic_target")
-        # pick the last head block index > bi in this clause (main predicate)
-        # else
-        # pick the first head block index > bi in this clause
-        # if no head block exists after bi -> leave block.target = None (still waiting)
-        # else -> set block.target = target_idx and append bi to blocks[target_idx].carried
-        pass
+        if block.slot is None:
+            continue
+        later = [hb for hb in head_blocks if hb > bi]
+        if not later:
+            continue
+        target_idx = (
+            later[-1]
+            if block.slot in ("topic", "contrast", "topic_target")
+            else later[0]
+        )
+        block.target = target_idx
+        blocks[target_idx].carried.append(bi)
 
 
 def _row_sources(clause, rows, blocks, mode):
-    # compute row.src (the Japanese substring each row translates) for "local" or "cascade" mode
     for bi, block in enumerate(blocks):
-        # in "local" mode -> span_start = rows[block.rows[0]].start
-        # in "cascade" mode -> walk block.carried transitively to the earliest carried block's first row start
+        if not block.rows:
+            continue
+        span_start = rows[block.rows[0]].start
+        if mode == "cascade" and block.carried:
+            visited = {bi}
+            stack = list(block.carried)
+            while stack:
+                ci = stack.pop()
+                if ci in visited:
+                    continue
+                visited.add(ci)
+                c_block = blocks[ci]
+                if c_block.rows:
+                    span_start = min(span_start, rows[c_block.rows[0]].start)
+                stack.extend(c_block.carried)
+        prev_src = ""
         for ri in block.rows:
-            # if rows[ri].role == "gap" -> copy previous row's src in this block (or "")
-            # else -> set rows[ri].src = clause[span_start : rows[ri].end] stripped of trailing 、 and spaces
-            pass
+            row = rows[ri]
+            if row.role == "gap":
+                row.src = prev_src
+            else:
+                row.src = clause[span_start : row.end].rstrip("、 \t\r\n\u3000")
+                prev_src = row.src
+
+
+def _norm_en_token(tok):
+    norm = tok.lower().strip(_NORM_STRIP)
+    return norm or tok.lower()
 
 
 def _word_diff(prev_en, en):
-    # tokenize prev_en and en on whitespace; compare lowercase tokens stripped of edge punctuation
-    # run difflib.SequenceMatcher(a=prev_norm, b=en_norm, autojunk=False)
-    # if prev_en is empty -> return every word in en as (word, "ins")
-    # equal opcodes -> emit words from en as "same"
-    # insert opcodes -> emit words from en as "ins"
-    # delete opcodes -> emit words from prev_en as "del"
-    # replace opcodes -> emit deleted words from prev_en as "del", then inserted words from en as "ins"
-    # return list of (word, state)
-    pass
+    en_toks = (en or "").split()
+    if not en_toks:
+        return []
+    prev_toks = (prev_en or "").split()
+    if not prev_toks:
+        return [(w, "ins") for w in en_toks]
+
+    prev_norm = [_norm_en_token(w) for w in prev_toks]
+    en_norm = [_norm_en_token(w) for w in en_toks]
+    sm = difflib.SequenceMatcher(a=prev_norm, b=en_norm, autojunk=False)
+    out = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            out.extend((w, "same") for w in en_toks[j1:j2])
+        elif tag == "insert":
+            out.extend((w, "ins") for w in en_toks[j1:j2])
+        elif tag == "delete":
+            out.extend((w, "del") for w in prev_toks[i1:i2])
+        elif tag == "replace":
+            out.extend((w, "del") for w in prev_toks[i1:i2])
+            out.extend((w, "ins") for w in en_toks[j1:j2])
+    return out
+
+
+def _strip_ellipsis(s):
+    return (s or "").rstrip(" …").strip()
+
+
+def _block_final_en(block, rows):
+    for ri in reversed(block.rows):
+        if rows[ri].role != "gap" and rows[ri].en:
+            return _strip_ellipsis(rows[ri].en)
+    return ""
+
+
+def _block_slot_ri(block, rows):
+    if block.slot is None:
+        return None
+    for ri in reversed(block.rows):
+        if rows[ri].role != "gap":
+            return ri
+    return None
 
 
 def _note(rows, ri, blocks, bi, mode):
-    # build the concise live-word note shown beneath row ri's English
-    # look up template in _ROLE_NOTES by rows[ri].role; return "" when absent
-    # compute {left}: English of nearest earlier non-gap row in the same block with trailing " …" stripped
-    # compute {right}: rows[ri].en with trailing " …" stripped
-    # compute {filled}: final English of each block in blocks[bi].carried joined with " · "
-    # format template safely; skip empty {filled} on head rows with no carried slots
-    # if rows[ri].role == "head" and _is_neg(rows[ri].card) -> append "; ない flips it to negative"
-    # if ri is the closing slot row of blocks[bi]
-    # if mode == "local" and blocks[bi].target is not None
-    # look up {recv}: English of the first head row in blocks[target]
-    # append " — waits for: {recv}"
-    # if blocks[bi].target is None -> append " — nothing receives it yet"
-    # return final note string
-    pass
+    row = rows[ri]
+    block = blocks[bi]
+    tmpl = _ROLE_NOTES.get(row.role, "")
+    slot_ri = _block_slot_ri(block, rows)
+    is_slot_row = block.slot is not None and ri == slot_ri
+    if not tmpl and not is_slot_row:
+        return ""
+
+    pos = block.rows.index(ri)
+    left = ""
+    for prev_ri in reversed(block.rows[:pos]):
+        if rows[prev_ri].role != "gap" and rows[prev_ri].en:
+            left = _strip_ellipsis(rows[prev_ri].en)
+            break
+    right = _strip_ellipsis(row.en)
+    carried_ens = [
+        en for ci in block.carried for en in (_block_final_en(blocks[ci], rows),) if en
+    ]
+    filled = " · ".join(carried_ens)
+
+    note = ""
+    if tmpl:
+        if row.role == "head" and not filled:
+            note = ""
+        elif ("{left}" in tmpl and not left) or ("{right}" in tmpl and not right):
+            note = ""
+        else:
+            try:
+                note = tmpl.format(left=left, right=right, filled=filled)
+            except KeyError:
+                note = ""
+
+    if row.role == "head" and row.card is not None and _is_neg(row.card):
+        note = (
+            note + "; ない flips it to negative"
+            if note
+            else "ない flips it to negative"
+        )
+
+    if is_slot_row:
+        if mode == "local" and block.target is not None:
+            t_block = blocks[block.target]
+            recv_ri = next(
+                (r for r in t_block.rows if rows[r].role == "head" and rows[r].en),
+                None,
+            )
+            recv = (
+                _strip_ellipsis(rows[recv_ri].en)
+                if recv_ri is not None
+                else _block_final_en(t_block, rows)
+            )
+            if recv:
+                note = note + " — waits for: " + recv if note else "waits for: " + recv
+        elif block.target is None:
+            note = (
+                note + " — nothing receives it yet"
+                if note
+                else "nothing receives it yet"
+            )
+
+    return note
 
 
 def _swap_variants(clause, rows, blocks):
-    # generate particle-swap clauses for slots still waiting at clause end (max 2 waiting slots)
     out = []
-    for bi, block in enumerate(blocks):
-        # skip when block.target is not None or block.slot not in _SWAP_ELIGIBLE_ROLES
-        # take slot row index = last non-gap row in block.rows and its surface p
-        # for alt in _SWAP_PARTICLES skipping p: splice alt into clause at row.start..row.end
-        # append (slot_ri, list of (alt, swapped_clause))
-        # stop after 2 waiting slots so the translation batch stays bounded
-        pass
+    for block in blocks:
+        if block.target is not None or block.slot not in _SWAP_ELIGIBLE_ROLES:
+            continue
+        slot_ri = _block_slot_ri(block, rows)
+        if slot_ri is None:
+            continue
+        slot_row = rows[slot_ri]
+        p = slot_row.surface
+        variants = [
+            (alt, clause[: slot_row.start] + alt + clause[slot_row.end :])
+            for alt in _SWAP_PARTICLES
+            if alt != p
+        ]
+        out.append((slot_ri, variants))
+        if len(out) >= 2:
+            break
     return out
 
 
@@ -1291,15 +1620,18 @@ class MyCishu(cishubase):
         self._cache_lock = threading.Lock()
         self._inflight = {}
         self._prefetch_gen = 0
-        # initialize self._mecab_cache = {} and self._bridge_cache = {} for bridging-card reuse
+        self._mecab_cache = {}
+        self._bridge_cache = {}
 
     def _opt(self, key, default):
         cfg = self.rawconfig if isinstance(self.rawconfig, dict) else {}
         raw = cfg.get(key, default)
         if raw is None:
             raw = default
-        # if key == "bridge_mode" -> return "local" when raw == "local", else "cascade"
-        # if key == "bridge_writing" -> return "tategaki" when raw == "tategaki", else "yokogaki"
+        if key == "bridge_mode":
+            return "local" if raw == "local" else "cascade"
+        if key == "bridge_writing":
+            return "tategaki" if raw == "tategaki" else "yokogaki"
         if key == "font_size":
             try:
                 return max(10, min(28, int(raw)))
@@ -1351,8 +1683,9 @@ class MyCishu(cishubase):
             self._opt("line_height", LINE_HEIGHT),
             self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
             self._opt("audio_plays_context", AUDIO_PLAYS_CONTEXT),
-            # include self._opt("bridge_mode", BRIDGE_MODE), self._opt("bridge_writing", BRIDGE_WRITING),
-            # and bool(getattr(_BATCH, "on", False)) so interactive modes and batch-rendered blocks never collide
+            self._opt("bridge_mode", BRIDGE_MODE),
+            self._opt("bridge_writing", BRIDGE_WRITING),
+            bool(getattr(_BATCH, "on", False)),
             str(self.rawconfig),
         )
 
@@ -1547,56 +1880,196 @@ class MyCishu(cishubase):
 
     @contextlib.contextmanager
     def batch_render(self):
-        # mark current thread as a Sentence Breakdown batch caller so search() emits compact block HTML
-        # save previous getattr(_BATCH, "on", False), set _BATCH.on = True, yield, restore in finally
-        yield
+        prev = getattr(_BATCH, "on", False)
+        _BATCH.on = True
+        try:
+            yield
+        finally:
+            _BATCH.on = prev
 
     def _mecab_tokens(self, clause):
-        # return cached tokens from self._mecab_cache under self._cache_lock when present
-        # look up gobject.base.mecab_ the same way _reconcile_cards_with_mecab does
-        # call mecab_inst.safeparse(clause); return [] when MeCab is unavailable or raises
-        # clear _mecab_cache when len > 32, store clause -> tokens, and return tokens
-        pass
+        with self._cache_lock:
+            if clause in self._mecab_cache:
+                return self._mecab_cache[clause]
+        tokens = []
+        try:
+            import gobject
+
+            base = getattr(gobject, "base", None)
+            mecab_inst = getattr(base, "mecab_", None) if base is not None else None
+            if mecab_inst is not None:
+                tokens = mecab_inst.safeparse(clause) or []
+        except Exception:
+            tokens = []
+        with self._cache_lock:
+            if len(self._mecab_cache) > 32:
+                self._mecab_cache.clear()
+            self._mecab_cache[clause] = tokens
+        return tokens
 
     def _translate_batch(self, texts):
         """Translate many short strings in as few gtx requests as possible, with cache."""
-        # dedupe non-empty texts in order; serve hits from self._tr_cache under self._cache_lock
-        # pack misses into newline-joined groups capped at 1500 URL-encoded chars each (gtx GET URL limit)
-        # run one _gtx call per group on parallel daemon threads and join each with a 5 second timeout
-        # split each group result on "\n"; if line count matches group length, map line k to text k
-        # if line count mismatches or result is empty -> fall back to self._translate(group) for that group
-        # store non-empty results in self._tr_cache (clear when len > 256) and return dict text -> English
-        pass
+        uniq = list(dict.fromkeys(x for x in texts if x))
+        res = {}
+        misses = []
+        with self._cache_lock:
+            for t in uniq:
+                if t in self._tr_cache:
+                    res[t] = self._tr_cache[t]
+                else:
+                    misses.append(t)
+
+        if not misses:
+            return res
+
+        # Pack misses into newline-joined batches under the gtx GET URL length limit.
+        groups = []
+        cur_group = []
+        cur_len = 0
+        for t in misses:
+            t_len = len(quote(t))
+            sep_len = 3 if cur_group else 0  # "%0A"
+            if cur_group and cur_len + sep_len + t_len > 1500:
+                groups.append(cur_group)
+                cur_group = [t]
+                cur_len = t_len
+            else:
+                cur_group.append(t)
+                cur_len += sep_len + t_len
+        if cur_group:
+            groups.append(cur_group)
+
+        raw_out = [None] * len(groups)
+        threads = []
+        for gi, group in enumerate(groups):
+
+            def run(gi=gi, group=group):
+                raw_out[gi] = self._gtx("\n".join(group))
+
+            th = threading.Thread(target=run, daemon=True)
+            th.start()
+            threads.append(th)
+        for th in threads:
+            th.join(5)
+
+        fallback = []
+        for gi, group in enumerate(groups):
+            raw = raw_out[gi] or ""
+            lines = raw.split("\n") if raw else []
+            if len(lines) == len(group):
+                for t, line in zip(group, lines):
+                    res[t] = line.strip()
+            else:
+                fallback.extend(group)
+
+        if fallback:
+            res.update(self._translate(fallback))
+
+        with self._cache_lock:
+            for t in misses:
+                v = res.get(t, "")
+                if v:
+                    if len(self._tr_cache) > 256:
+                        self._tr_cache.clear()
+                    self._tr_cache[t] = v
+        return res
 
     def _bridge(self, clause, cards, mode):
         """Build bridging-card data for one clause: rows, blocks, live English, diffs, and swaps."""
-        # return cached dict from self._bridge_cache keyed (clause, mode) under self._cache_lock when present
+        cache_key = (clause, mode)
+        with self._cache_lock:
+            if cache_key in self._bridge_cache:
+                return self._bridge_cache[cache_key]
 
-        # build clause structure
-        # rows = _split_rows(clause, cards)
-        # spans = _mecab_spans(clause, self._mecab_tokens(clause))
-        # set row.role = _role(rows, i, spans) for every row index i
-        # blocks = _blocks(rows); _attach(blocks, rows); _row_sources(clause, rows, blocks, mode)
-        # swap_specs = _swap_variants(clause, rows, blocks)
+        rows = _split_rows(clause, cards)
+        spans = _mecab_spans(clause, self._mecab_tokens(clause))
+        for i in range(len(rows)):
+            rows[i].role = _role(rows, i, spans)
+        blocks = _blocks(rows)
+        _attach(blocks, rows)
+        _row_sources(clause, rows, blocks, mode)
+        swap_specs = _swap_variants(clause, rows, blocks)
 
-        # fetch translations in one _translate_batch call: clause + all row.src + all swap clauses
-        # clause_en = tr.get(clause, "")
+        batch_texts = [clause]
+        batch_texts.extend(r.src for r in rows if r.src)
+        for _slot_ri, variants in swap_specs:
+            batch_texts.extend(sw for _alt, sw in variants)
+        tr = self._translate_batch(batch_texts)
+        clause_en = tr.get(clause, "")
 
-        # fill per-row English and diffs
-        for bi, block in enumerate([]):
-            # prev_en starts empty for each block
-            # if mode == "cascade" and block.carried
-            # seed prev_en with carried blocks' final English joined by a single space
-            # mark carried tokens matched as "same" in the first head row as state "carried"
+        for bi, block in enumerate(blocks):
+            prev_en = ""
+            carried_norm = set()
+            if mode == "cascade" and block.carried:
+                carried_ens = [
+                    en
+                    for ci in block.carried
+                    for en in (_block_final_en(blocks[ci], rows),)
+                    if en
+                ]
+                prev_en = " ".join(carried_ens)
+                carried_norm = {_norm_en_token(w) for w in prev_en.split()}
+            marked_first_head = False
             for ri in block.rows:
-                # gap rows copy prev_en and leave words empty
-                # card rows set row.en = tr.get(row.src, "") and row.words = _word_diff(prev_en, row.en)
-                # advance prev_en = row.en when row.en is non-empty
-                pass
-        # set row.note = _note(rows, ri, blocks, bi, mode) for every row in every block
-        # filter swap_specs to variants whose translated English differs from clause_en (max 2 per waiting slot)
-        # store result dict {rows, blocks, clause_en, swaps} in _bridge_cache (clear when len > 32) and return it
-        pass
+                row = rows[ri]
+                if row.role == "gap":
+                    row.en = prev_en
+                    row.words = []
+                    continue
+                row.en = tr.get(row.src, "")
+                words = _word_diff(prev_en, row.en)
+                if (
+                    mode == "cascade"
+                    and carried_norm
+                    and not marked_first_head
+                    and row.role == "head"
+                ):
+                    words = [
+                        (
+                            w,
+                            "carried"
+                            if st == "same" and _norm_en_token(w) in carried_norm
+                            else st,
+                        )
+                        for w, st in words
+                    ]
+                    marked_first_head = True
+                row.words = words
+                if row.en:
+                    prev_en = row.en
+
+        for bi, block in enumerate(blocks):
+            for ri in block.rows:
+                rows[ri].note = _note(rows, ri, blocks, bi, mode)
+
+        swaps = {}
+        norm_clause_en = clause_en.strip().lower()
+        for slot_ri, variants in swap_specs:
+            kept = []
+            seen_en = {norm_clause_en}
+            for alt, sw in variants:
+                var_en = (tr.get(sw, "") or "").strip()
+                norm_var = var_en.lower()
+                if not var_en or norm_var in seen_en:
+                    continue
+                seen_en.add(norm_var)
+                kept.append((alt, var_en))
+                if len(kept) >= 2:
+                    break
+            if kept:
+                swaps[slot_ri] = kept
+
+        data = {
+            "rows": rows,
+            "blocks": blocks,
+            "clause_en": clause_en,
+            "swaps": swaps,
+        }
+        with self._cache_lock:
+            if len(self._bridge_cache) > 32:
+                self._bridge_cache.clear()
+            self._bridge_cache[cache_key] = data
+        return data
 
     def _cards(self, clause):
         with self._cache_lock:
@@ -1667,7 +2140,13 @@ class MyCishu(cishubase):
                         continue
                 try:
                     cards = self._cards(clause)
-                    # if cards and self._prefetch_gen == my_gen -> warm self._bridge(clause, cards, self._opt("bridge_mode", BRIDGE_MODE))
+                    if cards:
+                        with self._cache_lock:
+                            still_cur = self._prefetch_gen == my_gen
+                        if still_cur:
+                            self._bridge(
+                                clause, cards, self._opt("bridge_mode", BRIDGE_MODE)
+                            )
                 except Exception:
                     pass
 
@@ -2085,12 +2564,29 @@ class MyCishu(cishubase):
     def _render_particle(
         self, word, sentence, p, prev, nxt, after, cards, lo, hi, offset=None
     ):
-        # fallback renderer for isolated particle lookups (no multi-card clause or batch_render active)
-        # remove all _particle_info() calls and canned textbook prose
-        # build context_text from self._window(cards, lo, hi, particle=p) and translate [context_text]
-        # call self._remember_tts(word, sentence, context_text or p, offset=offset)
-        # render headword p (bold 1.15em) + _senses_html(cards[lo]["senses"], limit=2) + _context_html
-        pass
+        L, R = self._window(cards, lo, hi, particle=p)
+        context_text = (
+            "".join(x["surface"] for x in cards[L : R + 1])
+            if (L, R) != (lo, hi)
+            else ""
+        )
+        tr = self._translate([context_text] if context_text else [])
+        self._remember_tts(word, sentence, context_text or p, offset=offset)
+
+        out = [self._wrap_open()]
+        out.append(
+            '<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p))
+        )
+        senses = cards[lo].get("senses") or []
+        if senses:
+            out.append(
+                "<div>{}{}</div>".format(
+                    _LABEL.format("means"), self._senses_html(senses, limit=2)
+                )
+            )
+        out.append(self._context_html(cards, L, R, lo, hi, tr))
+        out.append("</div>")
+        return "".join(out)
 
     def _render_word(self, word, sentence, cards, i, offset=None):
         c = cards[i]
@@ -2128,63 +2624,247 @@ class MyCishu(cishubase):
         return "".join(out)
 
     def _render_selection(self, word, sentence, cards, lo, hi, offset=None):
-        # fallback renderer for multi-card selections when batch_render is active or bridging is unavailable
-        # keep head_html = _ruby_align_cards(word, cards[lo : hi + 1]) + " → " + bold en
-        # iterate cards[lo..hi]: render _form_html + _verb_badge_html + _conj_button_html for verbs/inflected cards
-        # drop canned _particle_info() rows; for particles show _senses_html(c["senses"], limit=1) only if present
-        # append _context_html(cards, L, R, lo, hi, tr) and close wrapper
-        pass
+        L, R = self._window(cards, lo, hi)
+        context_text = (
+            "".join(x["surface"] for x in cards[L : R + 1])
+            if (L, R) != (lo, hi)
+            else ""
+        )
+        tr = self._translate([word, context_text] if context_text else [word])
+        en = tr.get(word, "")
+        self._remember_tts(word, sentence, context_text or word, offset=offset)
+
+        out = [self._wrap_open()]
+        head_html = _ruby_align_cards(word, cards[lo : hi + 1])
+        head = '<b style="font-size:1.15em">{}</b>'.format(head_html)
+        if en:
+            head += " → <b>{}</b>".format(html.escape(en))
+        out.append("<div>{}</div>".format(head))
+
+        for c in cards[lo : hi + 1]:
+            if _is_particle(c):
+                if c.get("senses"):
+                    out.append(
+                        '<div style="font-size:.9em;opacity:.85;"><b>{}</b> — {}</div>'.format(
+                            html.escape(c["surface"]),
+                            self._senses_html(c["senses"], limit=1),
+                        )
+                    )
+                continue
+            form = self._form_html(c)
+            vbadge = _verb_badge_html(_verb_class(c))
+            cbtn = _conj_button_html(c)
+            if form or vbadge or cbtn:
+                piece = "<b>{}</b>{}{}".format(html.escape(c["surface"]), vbadge, cbtn)
+                if form:
+                    piece += " — " + form
+                out.append('<div style="font-size:.9em;">{}</div>'.format(piece))
+
+        out.append(self._context_html(cards, L, R, lo, hi, tr))
+        out.append("</div>")
+        return "".join(out)
+
+    @staticmethod
+    def _words_html(words):
+        bits = []
+        for w, st in words:
+            esc = html.escape(w)
+            if st == "ins":
+                bits.append("<b>{}</b>".format(esc))
+            elif st == "del":
+                bits.append('<s style="opacity:.6">{}</s>'.format(esc))
+            elif st == "carried":
+                bits.append('<span style="opacity:.55">{}</span>'.format(esc))
+            else:
+                bits.append(esc)
+        return " ".join(bits)
 
     def _render_bridge(self, word, sentence, clause, cards, lo, hi, offset=None):
         """Render clause-top context translation plus reading-order bridging cards without duplicate left text."""
-        # mode = self._opt("bridge_mode", BRIDGE_MODE)
-        # writing = self._opt("bridge_writing", BRIDGE_WRITING)
-        # data = self._bridge(clause, cards, mode)
-        # call self._remember_tts(word, sentence, clause, offset=offset)
-        # if clause_en and all row.en are empty -> fall back to _render_word or _render_selection
+        mode = self._opt("bridge_mode", BRIDGE_MODE)
+        writing = self._opt("bridge_writing", BRIDGE_WRITING)
+        data = self._bridge(clause, cards, mode)
+        rows = data["rows"]
+        blocks = data["blocks"]
+        clause_en = data["clause_en"]
+        swaps = data["swaps"]
+        self._remember_tts(word, sentence, clause, offset=offset)
 
-        # compute focus_rows = {ri | rows[ri].card_idx in lo..hi}
-        # compute focus_blocks = blocks containing a focus row; in "cascade" mode also add each focus block's target
+        if not clause_en and not any(r.en for r in rows):
+            if lo != hi:
+                return self._render_selection(
+                    word, sentence, cards, lo, hi, offset=offset
+                )
+            return self._render_word(word, sentence, cards, lo, offset=offset)
+
+        focus_rows = {
+            ri
+            for ri, r in enumerate(rows)
+            if r.card_idx is not None and lo <= r.card_idx <= hi
+        }
+        focus_blocks = {
+            bi for bi, b in enumerate(blocks) if any(ri in focus_rows for ri in b.rows)
+        }
+        if mode == "cascade":
+            for bi in list(focus_blocks):
+                if blocks[bi].target is not None:
+                    focus_blocks.add(blocks[bi].target)
+
+        root_cls = "bc-root bc-tategaki" if writing == "tategaki" else "bc-root"
+        toggle_label = "Yokogaki" if writing == "tategaki" else "Tategaki"
 
         out = [self._wrap_open()]
-        # wrap bridging output in <div class="bc-root [bc-tategaki]" data-base-writing="{writing}">
-        # embed scoped <style>:
-        #   details[open]>summary .bc-jp{display:none} so open cards never duplicate Japanese
-        #   .bc-tategaki .bc-jp-tok{writing-mode:vertical-rl;text-orientation:upright;line-height:1.35;display:inline-block}
-        #     so Tategaki rotates ONLY the leftmost column's Japanese kanji/hiragana tokens while keeping English,
-        #     verb badges, [Conjugations], notes, and card rows horizontal
-        # render top context header pinned first:
-        #   _LABEL.format("context") + _ruby_align_cards(clause, cards) + (" → <b>clause_en</b>" if clause_en)
-        #   plus an inline toggle link labeled "Tategaki" / "Yokogaki" (next to top controls) that toggles
-        #   .bc-tategaki on .bc-root and persists via localStorage key "lunabare_writing" (reset on data-base-writing change)
+        out.append(
+            '<div class="{cls}" data-base-writing="{wr}">'
+            "<style>"
+            ".bc-root details[open]>summary .bc-jp{{display:none;}}"
+            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;line-height:1.35;display:inline-block;}}"
+            "</style>".format(cls=root_cls, wr=writing)
+        )
+        out.append(
+            '<div style="opacity:.92;">'
+            '<span style="float:right;user-select:none;font-size:11px;opacity:.65;margin-right:6px;">'
+            '<a href="javascript:void(0)" class="bc-writing-toggle" '
+            'onclick="lunabareWritingToggle()" '
+            'style="color:inherit;text-decoration:none;padding:0 4px;" '
+            'title="Switch Japanese column writing mode">{toggle}</a>'
+            "</span>"
+            "{lbl}{jp}{en}"
+            "</div>"
+            "<script>"
+            "function lunabareWritingApply(t){{"
+            "var el=document.querySelector('.bc-root');if(!el)return;"
+            "var base=el.getAttribute('data-base-writing')||'yokogaki';"
+            "var prev=localStorage.getItem('lunabare_base_writing');"
+            "if(prev!==base){{localStorage.setItem('lunabare_base_writing',base);localStorage.removeItem('lunabare_writing');}}"
+            "var cur=localStorage.getItem('lunabare_writing')||base;"
+            "if(t){{cur=(cur==='tategaki')?'yokogaki':'tategaki';localStorage.setItem('lunabare_writing',cur);}}"
+            "el.classList.toggle('bc-tategaki',cur==='tategaki');"
+            "var btn=el.querySelector('.bc-writing-toggle');"
+            "if(btn)btn.textContent=(cur==='tategaki')?'Yokogaki':'Tategaki';"
+            "}}"
+            "function lunabareWritingToggle(){{lunabareWritingApply(true);}}"
+            "lunabareWritingApply(false);"
+            "</script>".format(
+                toggle=toggle_label,
+                lbl=_LABEL.format("context"),
+                jp=_ruby_align_cards(clause, cards),
+                en=" → <b>{}</b>".format(html.escape(clause_en)) if clause_en else "",
+            )
+        )
 
-        for bi, block in enumerate([]):
-            # render each block as <details> (open attribute set when bi in focus_blocks, collapsed otherwise)
-            # style block with 6px top margin, 2px solid left accent rail, 6px left padding
-            # summary line (clickable cursor): <span class="bc-jp">joined _ruby_html of block rows</span>
-            #   followed by " → " + block's final English (plain weight)
-            # in "cascade" mode when block.carried is non-empty
-            #   render dim carry-in line (opacity .55, font-size .85em): "carries in: " + carried final English joined by " · "
-            # render 2-column table (width 100%, border-collapse) that reflows English to popup width without horizontal scroll
+        for bi, block in enumerate(blocks):
+            open_attr = " open" if bi in focus_blocks else ""
+            sum_jp = "".join(
+                _ruby_html(
+                    rows[ri].surface,
+                    rows[ri].card.get("reading", "") if rows[ri].card else "",
+                )
+                for ri in block.rows
+            )
+            block_en = _block_final_en(block, rows)
+            out.append(
+                '<details{op} style="margin-top:6px;border-left:2px solid currentColor;padding-left:6px;">'
+                '<summary style="cursor:pointer;">'
+                '<span class="bc-jp">{jp}</span>{en}'
+                "</summary>".format(
+                    op=open_attr,
+                    jp=sum_jp,
+                    en=" → " + html.escape(block_en) if block_en else "",
+                )
+            )
+
+            if mode == "cascade" and block.carried:
+                carried_ens = [
+                    en
+                    for ci in block.carried
+                    for en in (_block_final_en(blocks[ci], rows),)
+                    if en
+                ]
+                if carried_ens:
+                    out.append(
+                        '<div style="opacity:.55;font-size:.85em;margin-top:2px;">carries in: {}</div>'.format(
+                            html.escape(" · ".join(carried_ens))
+                        )
+                    )
+
+            slot_ri = _block_slot_ri(block, rows)
+            out.append(
+                '<table style="width:100%;border-collapse:collapse;margin-top:2px;">'
+            )
             for ri in block.rows:
-                # left cell (white-space nowrap, vertical-align top, right padding 10px):
-                #   <span class="bc-jp-tok">_ruby_html(row.surface, card reading, underline=(ri in focus_rows))</span>
-                # right cell (width 100%, word-wrap break-word):
-                #   gap rows -> leave empty
-                #   card rows -> render row.words: "ins" as <b>, "del" as <s style="opacity:.6">,
-                #     "carried" as <span style="opacity:.55">, "same" plain (all html-escaped)
-                #   for head/verb rows append _verb_badge_html(_verb_class(card)) and _conj_button_html(card)
-                #     inline after the English so badges and buttons stay horizontal in Tategaki mode
-                #   if ri is the block's slot row and block.slot is open -> append " …"
-                #   if row.note is non-empty -> second line inside right cell (.85em, opacity .72)
-                #   if ri in focus_rows and card has _form_html or senses -> subtle subline (.82em, opacity .68)
-                #     with form chain and concise gloss (_senses_html(card["senses"], limit=1))
-                pass
+                row = rows[ri]
+                is_focus = ri in focus_rows
+                left_html = _ruby_html(
+                    row.surface,
+                    row.card.get("reading", "") if row.card else "",
+                    underline=is_focus,
+                )
+                right_parts = []
+                if row.card is not None:
+                    line = self._words_html(row.words)
+                    if block.slot is not None and ri == slot_ri:
+                        line = (line + " …") if line else "…"
+                    vcls = _verb_class(row.card)
+                    if row.role == "head" or vcls:
+                        line += _verb_badge_html(vcls) + _conj_button_html(row.card)
+                    if line:
+                        right_parts.append("<div>{}</div>".format(line))
+                    if row.note:
+                        right_parts.append(
+                            '<div style="font-size:.85em;opacity:.72;">{}</div>'.format(
+                                html.escape(row.note)
+                            )
+                        )
+                    if is_focus:
+                        form = self._form_html(row.card)
+                        gloss = (
+                            self._senses_html(row.card["senses"], limit=1)
+                            if row.card.get("senses")
+                            else ""
+                        )
+                        sub = " · ".join(x for x in (form, gloss) if x)
+                        if sub:
+                            right_parts.append(
+                                '<div style="font-size:.82em;opacity:.68;">{}</div>'.format(
+                                    sub
+                                )
+                            )
+                out.append(
+                    "<tr>"
+                    '<td style="white-space:nowrap;vertical-align:top;padding:2px 10px 2px 0;">'
+                    '<span class="bc-jp-tok">{left}</span></td>'
+                    '<td style="width:100%;vertical-align:top;padding:2px 0;word-wrap:break-word;overflow-wrap:anywhere;">'
+                    "{right}</td>"
+                    "</tr>".format(left=left_html, right="".join(right_parts))
+                )
+            out.append("</table></details>")
 
-        # footer "waiting" section (rendered only when at least one block has block.slot and block.target is None)
-        # for each waiting block: render _LABEL.format("waiting") + block's final English + " — nothing receives it"
-        # underneath each waiting block with swaps: render up to 2 lines "with {alt} → {variant_en}" (.88em, opacity .85)
-        out.append("</div>")
+        waiting_blocks = [
+            block for block in blocks if block.slot and block.target is None
+        ]
+        if waiting_blocks:
+            out.append('<div style="margin-top:6px;">')
+            for block in waiting_blocks:
+                b_en = _block_final_en(block, rows) or "".join(
+                    rows[ri].surface for ri in block.rows
+                )
+                out.append(
+                    "<div>{}{} — nothing receives it</div>".format(
+                        _LABEL.format("waiting"), html.escape(b_en)
+                    )
+                )
+                slot_ri = _block_slot_ri(block, rows)
+                for alt, var_en in swaps.get(slot_ri, [])[:2]:
+                    out.append(
+                        '<div style="font-size:.88em;opacity:.85;padding-left:1em;">'
+                        "with <b>{}</b> → {}</div>".format(
+                            html.escape(alt), html.escape(var_en)
+                        )
+                    )
+            out.append("</div>")
+
+        out.append("</div></div>")
         return "".join(out)
 
     # ---------------- entry point ----------------
@@ -2216,9 +2896,10 @@ class MyCishu(cishubase):
         lo, hi = hit
         n = len(cards)
 
-        # route interactive lookups with sentence context and >1 card to bridging cards
-        # if sentence and len(cards) > 1 and not getattr(_BATCH, "on", False)
-        # return self._render_bridge(word, sentence, clause, cards, lo, hi, offset=offset)
+        if sentence and len(cards) > 1 and not getattr(_BATCH, "on", False):
+            return self._render_bridge(
+                word, sentence, clause, cards, lo, hi, offset=offset
+            )
 
         if lo != hi:  # drag-selection spanning several chunks (e.g. にしか見えない)
             return self._render_selection(word, sentence, cards, lo, hi, offset=offset)
