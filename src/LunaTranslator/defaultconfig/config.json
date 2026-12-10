@@ -1254,7 +1254,8 @@
 				"show_font_buttons": true,
 				"audio_plays_context": false,
 				"prefetch_sentence": true,
-				"bridge_mode": "cascade"
+				"bridge_mode": "cascade",
+				"bridge_writing": "yokogaki"
 			},
 			"argstype": {
 				"font_size": {
@@ -1287,6 +1288,12 @@
 					"name": "Bridge Cards",
 					"list": ["Cascading", "Localized"],
 					"internal": ["cascade", "local"]
+				},
+				"bridge_writing": {
+					"type": "combo",
+					"name": "Japanese Writing Mode",
+					"list": ["Yokogaki", "Tategaki"],
+					"internal": ["yokogaki", "tategaki"]
 				}
 			}
 		},

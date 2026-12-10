@@ -32,6 +32,7 @@ PREFETCH_SENTENCE = (
     True  # Pre-fetch active sentence clauses into _clause_cache in background
 )
 BRIDGE_MODE = "cascade"  # Default bridging-card mode ("cascade" | "local")
+BRIDGE_WRITING = "yokogaki"  # Default leftmost-column Japanese writing mode ("yokogaki" | "tategaki")
 _BATCH = threading.local()  # Thread-local flag for Sentence Breakdown batch callers
 
 
@@ -402,6 +403,19 @@ _PARTICLES = {
     "では",
     "とは",
     "からは",
+    "し",
+    "じゃない",
+    "ではない",
+    "だろう",
+    "でしょう",
+    "だから",
+    "なんて",
+    "ですか",
+    "だって",
+    "ように",
+    "ような",
+    "みたい",
+    "もん",
 }
 
 
@@ -487,12 +501,17 @@ _ROLE_NOTES = {
     "noun_link": "links {left} to the next noun",
     "doer_link": "a verb came next, so の marks who does it",
     "nominalizer": 'turns "{left}" into "{right}"',
+    "polite_prefix": "",
     "topic": "as for {left}, …",
     "contrast": "contrasts {left} with the rest",
     "topic_target": "as for {left}, to / for …",
     "object": "{left} is what gets …",
     "path": "{left} is the path crossed",
-    "target": "points at {left}",
+    "target": "links {left} to the verb",
+    "outcome": "turns into / becomes {left}",
+    "purpose": "in order to {left}",
+    "agent": "by {left} (passive)",
+    "causee": "makes / lets {left}",
     "place": "{left} is where or how it happens",
     "doer": "{left} is who does it",
     "with_and": "{left} and / with …",
@@ -500,22 +519,36 @@ _ROLE_NOTES = {
     "embedded_q": "whether {left} …",
     "quote": "{left} is what is said or thought",
     "cond": "when / if {left}, …",
+    "conditional": "if / as for {left}, …",
     "source": "starts from {left}",
+    "after_te": "after {left}, …",
+    "compare": "compared with {left}",
     "until": "up to {left}",
     "also": "{left} also",
+    "not_even": "not even {left}",
     "only": "only {left}",
     "but": "contrast; the next part follows",
     "because": "{left} is the reason",
+    "list_reason": "and besides / one reason",
+    "so_therefore": "so / therefore",
     "copula": "closes {left} as a statement",
+    "neg_copula": "is not / isn't it?",
+    "conjecture": "probably / right?",
     "adverb": "turns {left} into how it happens",
+    "simile_link": "like {left} …",
+    "simile_adv": "like / so that {left}",
     "already": "already",
     "anymore": "not anymore",
+    "still": "still",
+    "not_yet": "not yet",
     "head": "fills: {filled}",
     "ending_agree": "asks for agreement",
     "ending_assert": "asserts it to the listener",
     "ending_question": "turns it into a question",
     "ending_explain": "explains or gives the reason",
     "ending_emph": "adds emphasis",
+    "hearsay": "they say / I heard",
+    "surprise": "to think that {left}!",
     "prohibit": "don't …",
 }
 _SLOT_ROLES = {
@@ -525,6 +558,10 @@ _SLOT_ROLES = {
     "object",
     "path",
     "target",
+    "outcome",
+    "purpose",
+    "agent",
+    "causee",
     "place",
     "doer",
     "with_and",
@@ -532,17 +569,23 @@ _SLOT_ROLES = {
     "embedded_q",
     "quote",
     "cond",
+    "conditional",
     "source",
+    "after_te",
+    "compare",
     "until",
     "also",
+    "not_even",
     "only",
+    "simile_adv",
 }
-_HANDOFF_ROLES = {"but", "because"}
+_HANDOFF_ROLES = {"but", "because", "list_reason", "so_therefore"}
 _SWAP_PARTICLES = ("を", "に", "で", "が", "は")
 _SWAP_ELIGIBLE_ROLES = {
     "object",
     "path",
     "target",
+    "outcome",
     "place",
     "doer",
     "topic",
@@ -613,14 +656,27 @@ def _row_pos(row, spans):
 
 
 def _role(rows, i, spans):
-    # assign one internal role to rows[i] from UniDic category, clause position, and neighbors
-    # read row, prev non-gap row, next non-gap row, and next head row base
+    # assign one structural role to rows[i] from UniDic category, clause position, and neighbors
+    # lexical subdefinitions (fine prepositions and polysemous verb senses) come from live translation diffs
+    # read row, prev non-gap row, next non-gap row, next head row (card + base), and whether any later row is _is_neg
     # read (pos1, pos2) from _row_pos(row, spans)
 
-    # gap and content anchors
+    # gap, prefixes, and content anchors
     # if row.card is None -> return "gap"
-    # if surface is もう -> return "anymore" when a later row in the clause is negative (_is_neg), else "already"
-    # if surface is こと and prev non-gap row is a pred card -> return "nominalizer"
+    # if surface is お and (接頭辞 in pos1 or next non-gap row is noun) -> return "polite_prefix"
+    # if surface is もう -> return "anymore" when a later row is negative (_is_neg), else "already"
+    # if surface is まだ -> return "not_yet" when a later row is negative (_is_neg), else "still"
+    # if surface is という -> return "noun_link" when next non-gap row is noun, else "quote"
+    # if surface in (こと, もの, もん) and prev non-gap row is pred
+    #   if next non-gap row is None or copula (だ/です/だった/でしょう) -> return "ending_explain"
+    #   return "nominalizer"
+    # if surface is ような or (surface is みたい and next non-gap surface is な) -> return "simile_link"
+    # if surface is ように or (surface is みたい and next non-gap row is pred) -> return "simile_adv"
+    # if surface is みたい -> return "conjecture"
+    # if surface in (じゃない, ではない) -> return "neg_copula"
+    # if surface in (だろう, でしょう) -> return "conjecture"
+    # if surface is だから -> return "so_therefore"
+    # if surface is ですか -> return "ending_question"
     # if _kind(card) in ("pred", "te") and surface is not in copula forms (だ/です/だった/でした/である) -> return "head"
     # if 連体詞 in pos2 or surface in (この, その, あの, こんな, そんな, あんな) -> return "noun_link"
     # if not _is_particle(card) and not (pos1 & {助詞, 助動詞}) -> return "content"
@@ -629,45 +685,69 @@ def _role(rows, i, spans):
     # if surface in (の, ん) and next non-gap surface in (だ, です, だった, でしょう) -> return "ending_explain"
     # if surface is ん and _is_neg(card) -> return "head"
     # if surface in (の, ん) and (準体助詞 in pos2 or next non-gap surface in (が, を, は, も)) -> return "nominalizer"
-    # if surface in (の, ん) and (終助詞 in pos2 or next non-gap row is None) -> return "ending_explain"
+    # if surface in (の, ん) and (終助詞 in pos2 or next non-gap row is None)
+    #   if trailing gap after row contains "?" or "？" -> return "ending_question"
+    #   return "ending_explain"
     # if surface is の and next non-gap row is pred before a later noun -> return "doer_link"
     # if surface in (の, ん) -> return "noun_link"
 
     # topic, focus, and stacked markers
     # if surface is には -> return "topic_target"
-    # if surface is は or surface in (では, とは, からは)
-    # if an earlier row in the clause already has role "topic" -> return "contrast"
-    # return "topic"
-    # if surface is って and next non-gap row is pred -> return "topic"
-    # if surface is も -> return "also"
+    # if surface is では and prev non-gap row is None -> return "so_therefore"
+    # if surface in (とは, なんて) and next non-gap row is None -> return "surprise"
+    # if surface in (は, では, とは, からは, なんて)
+    #   if an earlier row in the clause already has role "topic" -> return "contrast"
+    #   return "topic"
+    # if surface is だって
+    #   if prev non-gap row is None -> return "because"
+    #   if next non-gap row is None -> return "hearsay"
+    #   return "also"
+    # if surface is って
+    #   if next non-gap row is None -> return "hearsay"
+    #   if next head base starts with _QUOTE_VERBS -> return "quote"
+    #   if next non-gap row is pred -> return "topic"
+    #   return "quote"
+    # if surface is も -> return "not_even" when a later row is _is_neg, else "also"
     # if surface in (だけ, しか, ばかり) -> return "only"
 
-    # case particles
-    # if surface is を -> return "path" when next head base is in _THROUGH_VERBS, else "object"
-    # if surface in (に, へ) and (助動詞 in pos2 or prev row has 形状詞 in pos2) -> return "adverb"
-    # if surface in (に, へ) -> return "target"
+    # case particles (structural verb-frame subdefinitions)
+    # if surface is を
+    #   if next head card has _has_conj("Causative") -> return "causee"
+    #   if next head base is in _THROUGH_VERBS -> return "path"
+    #   return "object"
+    # if surface in (に, へ)
+    #   if 助動詞 in pos2 or prev row has 形状詞 in pos2 -> return "adverb"
+    #   if next head card has _has_conj("Passive") -> return "agent"
+    #   if next head card has _has_conj("Causative") -> return "causee"
+    #   if prev non-gap row is pred and next head base starts with _MOVE_VERBS -> return "purpose"
+    #   if next head base in (なる, 成る, する, 為る) -> return "outcome"
+    #   return "target"
     # if surface is で and 助動詞 in pos2 -> return "copula"
-    # if surface is で and prev non-gap row is None -> return "but"
+    # if surface is で and prev non-gap row is None -> return "so_therefore"
     # if surface is で -> return "place"
     # if surface is が and (接続助詞 in pos2 or prev non-gap row is pred) -> return "but"
     # if surface is が -> return "doer"
-    # if surface in (と, って) and next head base starts with _QUOTE_VERBS -> return "quote"
+    # if surface is と and next head base starts with _QUOTE_VERBS -> return "quote"
     # if surface is と and prev non-gap row has _kind == "adv" -> return "adverb"
     # if surface is と and prev non-gap row is pred -> return "cond"
     # if surface in (と, や, とか) -> return "with_and"
+    # if surface is から and prev non-gap row has _kind == "te" -> return "after_te"
     # if surface is から and prev non-gap row is pred or copula -> return "because"
-    # if surface in (から, より) -> return "source"
+    # if surface is から -> return "source"
+    # if surface is より -> return "compare"
     # if surface is まで -> return "until"
 
-    # conjunctions, choice, and copulas
+    # conjunctions, conditionals, choice, and copulas
+    # if surface is し and prev non-gap row is pred or copula -> return "list_reason"
+    # if surface is なら -> return "conditional"
     # if surface in (けど, けれど, けれども, のに) -> return "but"
     # if surface is ので -> return "because"
     # if surface is でも -> return "but" when prev non-gap row is None, else "also"
     # if surface in (だ, です, だった, でした, である) -> return "copula"
     # if surface is な and next non-gap row is noun (or 助動詞 in pos2) -> return "noun_link"
     # if surface is か and next non-gap row is not None
-    # if prev non-gap row is pred -> return "embedded_q"
-    # return "or_choice"
+    #   if prev non-gap row is pred -> return "embedded_q"
+    #   return "or_choice"
 
     # clause and sentence endings
     # if surface in (ね, よね) -> return "ending_agree"
@@ -700,15 +780,15 @@ def _blocks(rows):
     blocks = []
     for i, row in enumerate(rows):
         # open a new _Block when none is open and append row index i
-        # keep modifiers (noun_link, doer_link, nominalizer, content, already, anymore, adverb) open
+        # keep modifiers (noun_link, doer_link, nominalizer, simile_link, polite_prefix, content, already, anymore, still, not_yet, adverb) open
         # keep stacked particles inside one block when next non-gap row is also a slot or handoff role
         # if row.role in _SLOT_ROLES and next non-gap row does not extend the particle stack
-        # set block.slot = row.role and close block
+        #   set block.slot = row.role and close block
         # if row.role in _HANDOFF_ROLES
-        # set block.handoff = True and close block
+        #   set block.handoff = True and close block
         # if row.role == "gap" and row.surface contains any of "、。！？!?"
-        # close block
-        # keep trailing copula and ending rows attached to the head block before them
+        #   close block
+        # keep trailing copula, neg_copula, conjecture, hearsay, surprise, and ending rows attached to the head block before them
         pass
     # flush any open trailing block
     # merge gap-only blocks into the preceding block; drop empty blocks
@@ -1219,6 +1299,7 @@ class MyCishu(cishubase):
         if raw is None:
             raw = default
         # if key == "bridge_mode" -> return "local" when raw == "local", else "cascade"
+        # if key == "bridge_writing" -> return "tategaki" when raw == "tategaki", else "yokogaki"
         if key == "font_size":
             try:
                 return max(10, min(28, int(raw)))
@@ -1270,8 +1351,8 @@ class MyCishu(cishubase):
             self._opt("line_height", LINE_HEIGHT),
             self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
             self._opt("audio_plays_context", AUDIO_PLAYS_CONTEXT),
-            # include self._opt("bridge_mode", BRIDGE_MODE) and bool(getattr(_BATCH, "on", False))
-            # so interactive bridging HTML and batch-rendered classic block HTML never share one cache slot
+            # include self._opt("bridge_mode", BRIDGE_MODE), self._opt("bridge_writing", BRIDGE_WRITING),
+            # and bool(getattr(_BATCH, "on", False)) so interactive modes and batch-rendered blocks never collide
             str(self.rawconfig),
         )
 
@@ -2057,6 +2138,7 @@ class MyCishu(cishubase):
     def _render_bridge(self, word, sentence, clause, cards, lo, hi, offset=None):
         """Render clause-top context translation plus reading-order bridging cards without duplicate left text."""
         # mode = self._opt("bridge_mode", BRIDGE_MODE)
+        # writing = self._opt("bridge_writing", BRIDGE_WRITING)
         # data = self._bridge(clause, cards, mode)
         # call self._remember_tts(word, sentence, clause, offset=offset)
         # if clause_en and all row.en are empty -> fall back to _render_word or _render_selection
@@ -2065,10 +2147,16 @@ class MyCishu(cishubase):
         # compute focus_blocks = blocks containing a focus row; in "cascade" mode also add each focus block's target
 
         out = [self._wrap_open()]
-        # embed scoped <style> hiding .bc-jp inside open <details> summaries (details[open]>summary .bc-jp{display:none})
-        #   so open cards never duplicate Japanese between the summary header and left table column
+        # wrap bridging output in <div class="bc-root [bc-tategaki]" data-base-writing="{writing}">
+        # embed scoped <style>:
+        #   details[open]>summary .bc-jp{display:none} so open cards never duplicate Japanese
+        #   .bc-tategaki .bc-jp-tok{writing-mode:vertical-rl;text-orientation:upright;line-height:1.35;display:inline-block}
+        #     so Tategaki rotates ONLY the leftmost column's Japanese kanji/hiragana tokens while keeping English,
+        #     verb badges, [Conjugations], notes, and card rows horizontal
         # render top context header pinned first:
         #   _LABEL.format("context") + _ruby_align_cards(clause, cards) + (" → <b>clause_en</b>" if clause_en)
+        #   plus an inline toggle link labeled "Tategaki" / "Yokogaki" (next to top controls) that toggles
+        #   .bc-tategaki on .bc-root and persists via localStorage key "lunabare_writing" (reset on data-base-writing change)
 
         for bi, block in enumerate([]):
             # render each block as <details> (open attribute set when bi in focus_blocks, collapsed otherwise)
@@ -2076,16 +2164,17 @@ class MyCishu(cishubase):
             # summary line (clickable cursor): <span class="bc-jp">joined _ruby_html of block rows</span>
             #   followed by " → " + block's final English (plain weight)
             # in "cascade" mode when block.carried is non-empty
-            # render dim carry-in line (opacity .55, font-size .85em): "carries in: " + carried final English joined by " · "
+            #   render dim carry-in line (opacity .55, font-size .85em): "carries in: " + carried final English joined by " · "
             # render 2-column table (width 100%, border-collapse) that reflows English to popup width without horizontal scroll
             for ri in block.rows:
                 # left cell (white-space nowrap, vertical-align top, right padding 10px):
-                #   _ruby_html(row.surface, card reading, underline=(ri in focus_rows))
-                #   for head/verb rows append _verb_badge_html(_verb_class(card)) and _conj_button_html(card)
+                #   <span class="bc-jp-tok">_ruby_html(row.surface, card reading, underline=(ri in focus_rows))</span>
                 # right cell (width 100%, word-wrap break-word):
                 #   gap rows -> leave empty
                 #   card rows -> render row.words: "ins" as <b>, "del" as <s style="opacity:.6">,
                 #     "carried" as <span style="opacity:.55">, "same" plain (all html-escaped)
+                #   for head/verb rows append _verb_badge_html(_verb_class(card)) and _conj_button_html(card)
+                #     inline after the English so badges and buttons stay horizontal in Tategaki mode
                 #   if ri is the block's slot row and block.slot is open -> append " …"
                 #   if row.note is non-empty -> second line inside right cell (.85em, opacity .72)
                 #   if ri in focus_rows and card has _form_html or senses -> subtle subline (.82em, opacity .68)
