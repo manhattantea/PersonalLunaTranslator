@@ -1254,7 +1254,6 @@
 				"show_font_buttons": true,
 				"audio_plays_context": false,
 				"prefetch_sentence": true,
-				"bridge_mode": "cascade",
 				"bridge_writing": "yokogaki"
 			},
 			"argstype": {
@@ -1282,12 +1281,6 @@
 				"prefetch_sentence": {
 					"type": "switch",
 					"name": "Prefetch Active Sentence"
-				},
-				"bridge_mode": {
-					"type": "combo",
-					"name": "Bridge Cards",
-					"list": ["Cascading", "Localized"],
-					"internal": ["cascade", "local"]
 				},
 				"bridge_writing": {
 					"type": "combo",
