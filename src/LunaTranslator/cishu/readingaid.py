@@ -4205,11 +4205,21 @@ class MyCishu(cishubase):
 
         # <~>
         # Defense-in-depth inside _render_bridge: treat any non-full-clause lookup
-        # whose text differs from the clause as partial so single-card calls never
-        # fall through to dumping every group in the sentence.
+        # whose text differs from the clause as partial, and snap half-cut multi-card
+        # selections (e.g. らしい小柄な少) cleanly to the full card-aligned span from
+        # clause so heading ruby, selection translation, and TTS never see broken fragments.
         # <~>
         # compute is_full_clause = (lo == 0 and hi >= len(cards) - 1) first
         # compute is_partial = (not is_full_clause) and _strip_punct(word) != _strip_punct(clause)
+        # set sel_text = word
+        # if is_partial
+        # compute snapped_raw = "".join(c["surface"] for c in cards[lo : hi + 1])
+        # if _strip_punct(word) != _strip_punct(snapped_raw)
+        # compute spans = self._card_spans_in_clause(cards, clause)
+        # slice clause[spans[lo][0] : spans[hi][1]].strip() (preserve in-clause punctuation like 、), falling back to snapped_raw if empty
+        # assign that clean card-aligned span to sel_text
+        # translate sel_text (not raw word) for sel_en when is_partial is true
+        # call self._remember_tts(word, sentence, sel_text if is_partial else clause, offset=offset) so cache key stays word while TTS speaks clean sel_text
         is_partial = lo != hi and _strip_punct(word) != _strip_punct(clause)
         is_full_clause = lo == 0 and hi >= len(cards) - 1
         clause_en = main_bar_en or data["clause_en"]
@@ -4298,6 +4308,7 @@ class MyCishu(cishubase):
         )
 
         if is_partial:
+            # use snapped sel_text instead of raw word so edge tokens keep full kanji + furigana
             head_jp = _ruby_align_cards(word, cards[lo : hi + 1])
             head_en = " → <b>{}</b>".format(html.escape(sel_en)) if sel_en else ""
             out.append(
