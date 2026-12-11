@@ -198,12 +198,7 @@ _STRIP_FONT_CTL_RE = re.compile(
 class SentenceBreakdownWindow(closeashidewindow):
     getnewsentencesignal = pyqtSignal(str)
     _progress_signal = pyqtSignal(int, object, str)
-    # <~>
-    # Extends the queued conjugation signal from 4 to 6 string arguments so surface
-    # form and ichi.moe conjugation keys reach ConjugationWindow for row highlighting.
-    # <~>
-    # change _conjugate_signal to pyqtSignal(str, str, str, str, str, str)
-    _conjugate_signal = pyqtSignal(str, str, str, str)
+    _conjugate_signal = pyqtSignal(str, str, str, str, str, str)
     _copy_signal = pyqtSignal(str)
 
     def __init__(self, parent):
@@ -393,29 +388,42 @@ class SentenceBreakdownWindow(closeashidewindow):
             self._conjugationW = win
         return self._conjugationW
 
-    # <~>
-    # Accepts optional surface and conj_keys from the webview JS bridge and forwards
-    # them through _conjugate_signal to ConjugationWindow.show_conjugations.
-    # <~>
-    # add surface: str = "" and conj_keys: str = "" params to _js_conjugate and emit all 6 strings
-    # add surface: str = "" and conj_keys: str = "" params to _open_conjugation_window and pass them to win.show_conjugations(...)
     def _js_conjugate(
-        self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
+        self,
+        lemma: str,
+        reading: str = "",
+        word_class: str = "",
+        gloss: str = "",
+        surface: str = "",
+        conj_keys: str = "",
     ):
         if not lemma:
             return
         # Route via QueuedConnection so ConjugationWindow creation and WebView2 setHtml
         # never run synchronously inside SentenceBreakdownWindow's JS callback stack
-        self._conjugate_signal.emit(lemma, reading or "", word_class or "", gloss or "")
+        self._conjugate_signal.emit(
+            lemma,
+            reading or "",
+            word_class or "",
+            gloss or "",
+            surface or "",
+            conj_keys or "",
+        )
 
     def _open_conjugation_window(
-        self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
+        self,
+        lemma: str,
+        reading: str = "",
+        word_class: str = "",
+        gloss: str = "",
+        surface: str = "",
+        conj_keys: str = "",
     ):
         if not lemma:
             return
         win = self._get_conjugation_window()
         if win is not None:
-            win.show_conjugations(lemma, reading, word_class, gloss)
+            win.show_conjugations(lemma, reading, word_class, gloss, surface, conj_keys)
 
     def _on_token_mode_changed(self, *_args):
         if self._current_text:
@@ -872,13 +880,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                 rd_attr = html.escape(tc.reading or "", quote=True)
                 wc_attr = html.escape(tc.verb_class or "", quote=True)
                 gl_attr = html.escape(tc.gloss or "", quote=True)
-                # <~>
-                # Attaches the card's conjugated surface and canonical conj_keys to the
-                # Conjugations button so clicking it highlights matching row(s) in ConjugationWindow.
-                # <~>
-                # escape tc.surface as surf_attr and tc.conj_keys as ck_attr
-                # add data-surface="{surf}" data-conj="{ck}" attributes on <button class="sb-conj-btn">
-                # pass this.dataset.surface and this.dataset.conj as 5th and 6th args to sbConjugate(...)
+                ck_attr = html.escape(tc.conj_keys or "", quote=True)
                 tip_text = (
                     "Show conjugations ({})".format(tc.verb_class)
                     if tc.verb_class
@@ -887,12 +889,15 @@ class SentenceBreakdownWindow(closeashidewindow):
                 conj_html = (
                     '<button class="sb-conj-btn" type="button" '
                     'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
-                    'onclick="event.stopPropagation();sbConjugate(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss)" '
+                    'data-surface="{surf}" data-conj="{ck}" '
+                    'onclick="event.stopPropagation();sbConjugate(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss,this.dataset.surface,this.dataset.conj)" '
                     'title="{tip}">Conjugations</button>'.format(
                         lemma=lemma_attr,
                         rd=rd_attr,
                         wc=wc_attr,
                         gl=gl_attr,
+                        surf=surf_attr,
+                        ck=ck_attr,
                         tip=html.escape(tip_text, quote=True),
                     )
                 )
@@ -1227,10 +1232,9 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbLookup(w,s,p,tgt){if(!w)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_lookup)window.LUNAJSObject.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');"
             "else if(window.luna_sb_lookup)window.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');}"
-            # extend sbConjugate JS helper to forward optional surf and ck (5th and 6th args) to luna_sb_conjugate
-            "function sbConjugate(lemma,rd,wc,gl){if(!lemma)return;"
-            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_conjugate)window.LUNAJSObject.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');"
-            "else if(window.luna_sb_conjugate)window.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');}"
+            "function sbConjugate(lemma,rd,wc,gl,surf,ck){if(!lemma)return;"
+            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_conjugate)window.LUNAJSObject.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'',surf||'',ck||'');"
+            "else if(window.luna_sb_conjugate)window.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'',surf||'',ck||'');}"
             "function sbApplyFontPrefs(varsMap){"
             "var root=document.documentElement;"
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}"

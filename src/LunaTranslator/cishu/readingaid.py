@@ -263,20 +263,15 @@ def _conj_button_html(c):
     if len(gloss) > 110:
         gloss = gloss[:107].rsplit(";", 1)[0].rstrip() + "…"
 
-    # <~>
-    # Extracts the clicked word's surface form and canonical ichi.moe conjugation keys
-    # and passes them through data-surface / data-conj attributes on the Conjugations
-    # button so ConjugationWindow can lightly highlight the active form row(s).
-    # <~>
-    # extract surface = c.get("surface", "") and conj_keys = jp_conjugator.conj_keys_from_card(c)
-    # add data-surface="{surf}" and data-conj="{ck}" attributes to the <button> tag below
-    # update onclick call to pass this.dataset.surface and this.dataset.conj as the 5th and 6th args to luna_open_conjugations
+    surface = c.get("surface", "")
+    conj_keys = jp_conjugator.conj_keys_from_card(c)
     return (
         ' <button type="button" '
         'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
+        'data-surface="{surf}" data-conj="{ck}" '
         'onclick="event.stopPropagation();'
         "var f=(window.LUNAJSObject&&window.LUNAJSObject.luna_open_conjugations)||window.luna_open_conjugations;"
-        'if(f)f(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss);" '
+        'if(f)f(this.dataset.lemma,this.dataset.reading,this.dataset.wcls,this.dataset.gloss,this.dataset.surface,this.dataset.conj);" '
         "onmouseenter=\"this.style.opacity='1'\" onmouseleave=\"this.style.opacity='.8'\" "
         'title="Show conjugations ({wc})" '
         'style="font-size:.78em;padding:1px 6px;border-radius:4px;'
@@ -287,6 +282,8 @@ def _conj_button_html(c):
         rd=html.escape(reading or "", quote=True),
         wc=html.escape(wcls, quote=True),
         gl=html.escape(gloss, quote=True),
+        surf=html.escape(surface or "", quote=True),
+        ck=html.escape(conj_keys or "", quote=True),
     )
 
 
@@ -4203,29 +4200,26 @@ class MyCishu(cishubase):
         groups = data["groups"]
         swaps = data["swaps"]
 
-        # <~>
-        # Defense-in-depth inside _render_bridge: treat any non-full-clause lookup
-        # whose text differs from the clause as partial, and snap half-cut multi-card
-        # selections (e.g. らしい小柄な少) cleanly to the full card-aligned span from
-        # clause so heading ruby, selection translation, and TTS never see broken fragments.
-        # <~>
-        # compute is_full_clause = (lo == 0 and hi >= len(cards) - 1) first
-        # compute is_partial = (not is_full_clause) and _strip_punct(word) != _strip_punct(clause)
-        # set sel_text = word
-        # if is_partial
-        # compute snapped_raw = "".join(c["surface"] for c in cards[lo : hi + 1])
-        # if _strip_punct(word) != _strip_punct(snapped_raw)
-        # compute spans = self._card_spans_in_clause(cards, clause)
-        # slice clause[spans[lo][0] : spans[hi][1]].strip() (preserve in-clause punctuation like 、), falling back to snapped_raw if empty
-        # assign that clean card-aligned span to sel_text
-        # translate sel_text (not raw word) for sel_en when is_partial is true
-        # call self._remember_tts(word, sentence, sel_text if is_partial else clause, offset=offset) so cache key stays word while TTS speaks clean sel_text
-        is_partial = lo != hi and _strip_punct(word) != _strip_punct(clause)
         is_full_clause = lo == 0 and hi >= len(cards) - 1
+        is_partial = (not is_full_clause) and _strip_punct(word) != _strip_punct(clause)
+        sel_text = word
+        if is_partial:
+            snapped_raw = "".join(c["surface"] for c in cards[lo : hi + 1])
+            if _strip_punct(word) != _strip_punct(snapped_raw):
+                spans = self._card_spans_in_clause(cards, clause)
+                snapped = (
+                    clause[spans[lo][0] : spans[hi][1]].strip()
+                    if (spans and 0 <= lo <= hi < len(spans))
+                    else ""
+                )
+                sel_text = snapped or snapped_raw
         clause_en = main_bar_en or data["clause_en"]
-        sel_en = self._translate([word]).get(word, "").strip() if is_partial else ""
+        sel_en = (
+            self._translate([sel_text]).get(sel_text, "").strip() if is_partial else ""
+        )
+        # Keep raw word as _remember_tts cache key while speaking the clean card-aligned span
         self._remember_tts(
-            word, sentence, word if is_partial else clause, offset=offset
+            word, sentence, sel_text if is_partial else clause, offset=offset
         )
 
         # Suppress wall-of-underlines when inspecting an entire clause; underline only focused sub-tokens.
@@ -4308,8 +4302,7 @@ class MyCishu(cishubase):
         )
 
         if is_partial:
-            # use snapped sel_text instead of raw word so edge tokens keep full kanji + furigana
-            head_jp = _ruby_align_cards(word, cards[lo : hi + 1])
+            head_jp = _ruby_align_cards(sel_text, cards[lo : hi + 1])
             head_en = " → <b>{}</b>".format(html.escape(sel_en)) if sel_en else ""
             out.append(
                 '<div>{}<b style="font-size:1.1em">{}</b>{}</div>'.format(
@@ -4482,13 +4475,12 @@ class MyCishu(cishubase):
         lo, hi = hit
         n = len(cards)
 
-        # <~>
-        # Restricts full bridging-card rendering to multi-token or full-clause spans
-        # (lo != hi) so single-token clicks from Sentence Breakdown or main bar into
-        # Look Up Word reach _render_particle / _render_word with tight local context.
-        # <~>
-        # guard bridging dispatch with lo != hi alongside sentence, len(cards) > 1, and not _BATCH.on
-        if sentence and len(cards) > 1 and not getattr(_BATCH, "on", False):
+        if (
+            sentence
+            and lo != hi
+            and len(cards) > 1
+            and not getattr(_BATCH, "on", False)
+        ):
             return self._render_bridge(
                 word, sentence, clause, cards, lo, hi, offset=offset
             )

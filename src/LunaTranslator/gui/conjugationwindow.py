@@ -166,7 +166,7 @@ class ConjugationWindow(closeashidewindow):
 
         self._loaded = False
         self._table: Optional[ConjugationTable] = None
-        # store active_keys: set[str] for lightly highlighted conjugation rows (persists across Polite/Furigana rerenders)
+        # Persists highlighted row keys across Polite/Furigana rerenders
         self._active_keys: set[str] = set()
         self._render_busy = False
         self._pending_html: Optional[str] = None
@@ -259,20 +259,19 @@ class ConjugationWindow(closeashidewindow):
 
         self._safe_set_html(self._render_html())
 
-    # <~>
-    # Accepts the clicked word's surface form and canonical ichi.moe conjugation keys,
-    # resolves the active row key set via match_active_forms, and stores it on the
-    # window without changing the user's saved Polite switch.
-    # <~>
-    # extend signature with surface: str = "" and conj_keys: str = ""
-    # compute self._active_keys = match_active_forms(table, surface, conj_keys) after conjugate(...)
-    # leave globalconfig["conjugation_polite"] untouched so the user's Polite toggle stays stable
     def show_conjugations(
-        self, lemma: str, reading: str, word_class: str, base_gloss: str = ""
+        self,
+        lemma: str,
+        reading: str,
+        word_class: str,
+        base_gloss: str = "",
+        surface: str = "",
+        conj_keys: str = "",
     ):
         self._ensure_loaded()
         table = conjugate(lemma, reading, word_class, base_gloss)
         self._table = table
+        self._active_keys = match_active_forms(table, surface, conj_keys)
         if self.header_label is not None:
             if table is None:
                 self.header_label.setText("No conjugations available")
@@ -382,26 +381,16 @@ class ConjugationWindow(closeashidewindow):
         polite_mode = bool(globalconfig.get("conjugation_polite", False))
         ruby_mode = bool(globalconfig.get("conjugation_ruby", True))
 
-        # <~>
-        # Adds a light blue active-row tint and thin left accent bar for rows matching
-        # the clicked sentence word, matching the existing hover palette in light and dark themes.
-        # <~>
-        # add CSS custom properties on :root:
-        #   light mode: --row-active:rgba(59,130,246,0.11); --row-active-hover:rgba(59,130,246,0.16);
-        #   dark mode:  --row-active:rgba(96,165,250,0.15); --row-active-hover:rgba(96,165,250,0.22);
-        # add rules for table.cj-tbl tbody tr.cj-row-active:
-        #   background:var(--row-active)
-        #   hover background:var(--row-active-hover)
-        #   first-child td gets inset 3px left bar in var(--accent) via box-shadow:inset 3px 0 0 var(--accent)
-        #   .cj-col-form inside .cj-row-active gets color:var(--accent) and font-weight:600
         css = (
             ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;"
             "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;"
-            "--pill-bg:#2563eb;--row-hover:rgba(59,130,246,0.06);}"
+            "--pill-bg:#2563eb;--row-hover:rgba(59,130,246,0.06);"
+            "--row-active:rgba(59,130,246,0.11);--row-active-hover:rgba(59,130,246,0.16);}"
             "@media (prefers-color-scheme: dark){"
             ":root{--bg:#16181d;--card:#1f232b;--fg:#e6eaf0;--muted:#9aa4b2;"
             "--border:#323846;--accent:#60a5fa;--pill-bg:#3b82f6;"
-            "--row-hover:rgba(96,165,250,0.10);}}"
+            "--row-hover:rgba(96,165,250,0.10);"
+            "--row-active:rgba(96,165,250,0.15);--row-active-hover:rgba(96,165,250,0.22);}}"
             "*{box-sizing:border-box;}"
             "body{margin:0;padding:12px;background:var(--bg);color:var(--fg);"
             "font-family:system-ui,-apple-system,'Segoe UI','Yu Gothic UI','Meiryo',sans-serif;"
@@ -424,6 +413,10 @@ class ConjugationWindow(closeashidewindow):
             "table.cj-tbl td{padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:middle;}"
             "table.cj-tbl tr:last-child td{border-bottom:none;}"
             "table.cj-tbl tbody tr:hover{background:var(--row-hover);}"
+            "table.cj-tbl tbody tr.cj-row-active{background:var(--row-active);}"
+            "table.cj-tbl tbody tr.cj-row-active:hover{background:var(--row-active-hover);}"
+            "table.cj-tbl tbody tr.cj-row-active td:first-child{box-shadow:inset 3px 0 0 var(--accent);}"
+            "table.cj-tbl tbody tr.cj-row-active .cj-col-form{color:var(--accent);font-weight:600;}"
             ".cj-col-form{width:var(--conj-col-form);color:var(--muted);font-size:calc(1em * var(--conj-form-scale));white-space:nowrap;}"
             ".cj-col-jp{width:var(--conj-col-jp);font-size:calc(1em * var(--conj-jp-scale));}"
             ".cj-col-en{width:auto;color:var(--fg);font-size:calc(1em * var(--conj-en-scale));}"
@@ -448,7 +441,8 @@ class ConjugationWindow(closeashidewindow):
             "function conjApplyPrefs(varsMap){var root=document.documentElement;"
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}}"
             "function conjSetFontSize(px){document.documentElement.style.setProperty('--conj-fs',px+'px');}"
-            # on initial render, if a tr.cj-row-active exists, call scrollIntoView({block:'nearest'}) inside requestAnimationFrame so off-screen matches stay visible
+            "requestAnimationFrame(function(){var r=document.querySelector('tr.cj-row-active');"
+            "if(r&&r.scrollIntoView)r.scrollIntoView({block:'nearest'});});"
             "</script>"
         )
 
@@ -511,9 +505,13 @@ class ConjugationWindow(closeashidewindow):
                     if rd and rd != jp
                     else ""
                 )
-            # if entry.key is in self._active_keys, render <tr class="cj-row-active"> instead of <tr>
+            row_open = (
+                '<tr class="cj-row-active">'
+                if entry.key in self._active_keys
+                else "<tr>"
+            )
             rows_html.append(
-                "<tr>"
+                "{row_open}"
                 '<td class="cj-col-form">{label}</td>'
                 '<td class="cj-col-jp">'
                 '<div class="cj-jp-row">'
@@ -524,6 +522,7 @@ class ConjugationWindow(closeashidewindow):
                 "</td>"
                 '<td class="cj-col-en">{en}</td>'
                 "</tr>".format(
+                    row_open=row_open,
                     label=html.escape(entry.label),
                     jp_js=jp_js,
                     jp=jp_disp,

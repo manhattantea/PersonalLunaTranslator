@@ -984,13 +984,8 @@ def build_ichimoe_token_cards(
             )
             form_chain = _format_form_chain(c, proto, conj_text_fn, base_fn)
 
-            # <~>
-            # Captures canonical conjugation form keys from the ichi.moe card onto TokenCard
-            # so Sentence Breakdown's Conjugations button can highlight matching rows even
-            # for compound and multi-layer forms.
-            # <~>
-            # compute conj_keys via jp_conjugator.conj_keys_from_card(c) when verb_class is conjugatable, else ""
-            # pass conj_keys into TokenCard(...) below
+            conjugatable = jp_conjugator.is_conjugatable(verb_class)
+            conj_keys = jp_conjugator.conj_keys_from_card(c) if conjugatable else ""
 
             token_cards.append(
                 TokenCard(
@@ -1005,7 +1000,8 @@ def build_ichimoe_token_cards(
                     verb_class=verb_class,
                     gloss=gloss,
                     form_chain=form_chain,
-                    conjugatable=jp_conjugator.is_conjugatable(verb_class),
+                    conj_keys=conj_keys,
+                    conjugatable=conjugatable,
                     loading=False,
                 )
             )

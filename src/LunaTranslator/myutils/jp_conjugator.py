@@ -772,65 +772,108 @@ def conjugate(
     )
 
 
-# <~>
-# Maps ichi.moe conjugation metadata on a word card (and its compound parts) into
-# canonical ConjugationEntry.key names so both Sentence Breakdown and Ichimoe Sentence
-# Context pass the exact same structured form hint into ConjugationWindow.
-# <~>
+_CONJ_PREFIX_KEYS: Tuple[Tuple[str, str], ...] = (
+    ("Causative-Passive", "causative_passive"),
+    ("Causative", "causative"),
+    ("Passive", "passive"),
+    ("Potential", "potential"),
+    ("Volitional", "volitional"),
+    ("Imperative", "imperative"),
+    ("Provisional", "provisional"),
+    ("Conditional", "conditional"),
+    ("Conjunctive", "te_form"),
+    ("Adverbial", "adverbial"),
+)
+
+
 def conj_keys_from_card(card: Optional[dict]) -> str:
-    # if card is empty or not a dict
-        # return empty string
+    if not card or not isinstance(card, dict):
+        return ""
 
-    # collect conjugation layer tuples across card["conj"] and recursively across card["parts"]
-    # map each (ctype, neg, formal) prefix to canonical ConjugationEntry.key values:
-    #   "Causative-Passive" -> "causative_passive"
-    #   "Causative" -> "causative"
-    #   "Passive" -> "passive"
-    #   "Potential" -> "potential"
-    #   "Volitional" -> "volitional"
-    #   "Imperative" -> "imperative"
-    #   "Provisional" -> "provisional"
-    #   "Conditional" -> "conditional"
-    #   "Conjunctive" -> "te_form"
-    #   "Adverbial" -> "adverbial"
-    #   "Past" -> "negative_past" when neg is true, else "past"
-    #   "Non-past" -> "negative" when neg is true, else "non_past"
-    # if neg is true on a non-Past/non-Non-past layer (e.g. Potential + neg) and neither "negative" nor "negative_past" is already collected
-        # also add "negative" so multi-layer negatives highlight their negative component
+    keys: List[str] = []
+    has_other_neg = False
 
-    # deduplicate collected keys while preserving inner-to-outer order
-    # if any non-"non_past" key is present, drop redundant "non_past" entries from auxiliary parts
-    # return keys joined by "," (empty string when none matched)
+    def _collect(node: dict) -> None:
+        nonlocal has_other_neg
+        for alts in node.get("conj") or ():
+            for item in alts:
+                if not item:
+                    continue
+                ctype = item[0] or ""
+                neg = bool(item[1]) if len(item) > 1 else False
+                if ctype.startswith("Past"):
+                    keys.append("negative_past" if neg else "past")
+                elif ctype.startswith("Non-past"):
+                    keys.append("negative" if neg else "non_past")
+                else:
+                    matched = False
+                    for prefix, key in _CONJ_PREFIX_KEYS:
+                        if ctype.startswith(prefix):
+                            keys.append(key)
+                            matched = True
+                            break
+                    if neg and (matched or ctype):
+                        has_other_neg = True
+        for part in node.get("parts") or ():
+            if isinstance(part, dict):
+                _collect(part)
+
+    _collect(card)
+
+    if has_other_neg and "negative" not in keys and "negative_past" not in keys:
+        keys.append("negative")
+
+    ordered = list(dict.fromkeys(keys))
+    if any(k != "non_past" for k in ordered):
+        ordered = [k for k in ordered if k != "non_past"]
+    return ",".join(ordered)
 
 
-# <~>
-# Resolves which rows in a ConjugationTable should be lightly highlighted for the
-# clicked word from the sentence. Checks exact plain/polite surface or reading matches
-# first, then falls back to ichi.moe conj_keys and longest-prefix matching for compounds.
-# <~>
 def match_active_forms(
     table: Optional[ConjugationTable], surface: str = "", conj_keys: str = ""
 ) -> set[str]:
-    # if table is None or table.entries is empty
-        # return empty set
+    if table is None or not table.entries:
+        return set()
 
-    # normalize surface (strip whitespace) and parse comma-separated conj_keys into valid_keys intersecting entry.key values in table.entries
-    # exact match pass: compare surface against entry.plain_jp, entry.polite_jp, entry.plain_reading, and entry.polite_reading
-    for entry in table.entries:
-        # if surface is non-empty and equals any of entry.plain_jp, entry.polite_jp, entry.plain_reading, or entry.polite_reading
-            # add entry.key to exact_matches (captures dictionary "non_past" and ambiguous Ichidan "potential" + "passive")
+    norm_surface = (surface or "").strip()
+    table_keys = {entry.key for entry in table.entries}
+    valid_keys = {
+        k.strip() for k in (conj_keys or "").split(",") if k.strip() in table_keys
+    }
 
-    # if exact_matches is non-empty
-        # return exact_matches
+    if norm_surface:
+        exact_matches: set[str] = set()
+        for entry in table.entries:
+            if norm_surface in (
+                entry.plain_jp,
+                entry.polite_jp,
+                entry.plain_reading,
+                entry.polite_reading,
+            ):
+                exact_matches.add(entry.key)
+        if exact_matches:
+            return exact_matches
 
-    # structured fallback for multi-layer or compound forms (e.g. 食べている, 食べさせられなかった)
-    # if valid_keys from conj_keys is non-empty
-        # return valid_keys
+    if valid_keys:
+        return valid_keys
 
-    # offline prefix fallback for local MeCab preview cards before ichi.moe finishes
-    # if surface is non-empty
-        # find all entries whose plain_jp or polite_jp is a strict prefix of surface with length >= 2
-        # keep only entries matching the maximum prefix length (longest-prefix tie-break, skipping bare "non_past" if a longer inflected form matches)
-        # return their entry.key set
+    if norm_surface:
+        best_len = 0
+        best_keys: set[str] = set()
+        for entry in table.entries:
+            for cand in (entry.plain_jp, entry.polite_jp):
+                if (
+                    cand
+                    and len(cand) >= 2
+                    and len(cand) < len(norm_surface)
+                    and norm_surface.startswith(cand)
+                ):
+                    if len(cand) > best_len:
+                        best_len = len(cand)
+                        best_keys = {entry.key}
+                    elif len(cand) == best_len:
+                        best_keys.add(entry.key)
+        if best_keys:
+            return best_keys
 
-    # return empty set when nothing matches
+    return set()
