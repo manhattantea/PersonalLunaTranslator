@@ -1,2 +1,2 @@
-- readingaid | "Ichimoe Sentence Context", bridging cards, particle cards, context translation, localized/cascading cards, Tategaki, Yokogaki | src/LunaTranslator/cishu/readingaid.py
+- readingaid | "Ichimoe Sentence Context", bridging cards, particle cards, context translation, localized cards, Tategaki, Yokogaki | src/LunaTranslator/cishu/readingaid.py
 - sentence-breakdown | "Sentence Breakdown", token minicards, readingaid, ichimoe, conjugation window, settings gear, card hover | src/LunaTranslator/gui/

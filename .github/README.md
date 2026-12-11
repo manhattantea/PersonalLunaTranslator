@@ -5,7 +5,7 @@ Obviously vibecoded but I made sure to test it so the experience isn't janky or 
 
 
 
-![](assets/image-20261207-163241.png)
+![](assets/image-20261211-173527.png)
 
 ### 简体中文  | [English](README_en.md) | [繁體中文](https://docs.lunatranslator.org/cht/) | [한국어](https://docs.lunatranslator.org/ko/) | [日本語](https://docs.lunatranslator.org/ja/) | [Tiếng Việt](https://docs.lunatranslator.org/vi/) | [Русский язык](https://docs.lunatranslator.org/ru/)
 
