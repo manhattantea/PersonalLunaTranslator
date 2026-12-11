@@ -122,6 +122,7 @@ class TokenCard:
     verb_class: str = ""
     gloss: str = ""
     form_chain: str = ""
+    conj_keys: str = ""
     conjugatable: bool = False
     loading: bool = True
 
@@ -181,10 +182,15 @@ def split_sentences(text: str) -> List[str]:
 
 
 def _split_subclauses(sentence: str) -> List[str]:
-    """Split a sentence on `、` with short-piece merging matching selfbuild_cishu._clause_of."""
-    pieces = [p for p in _SUBCLAUSE_SPLIT_RE.split(sentence) if p.strip()]
+    """Keep sentences up to 120 chars intact so Sentence Breakdown and readingaid share one ichi.moe query."""
+    cleaned_full = _TRAILING_DELIM_RE.sub("", (sentence or "").strip())
+    if not cleaned_full:
+        return []
+    if len(cleaned_full) <= 120:
+        return [cleaned_full]
+    pieces = [p for p in _SUBCLAUSE_SPLIT_RE.split(cleaned_full) if p.strip()]
     if len(pieces) <= 1:
-        return [sentence] if sentence else []
+        return [cleaned_full]
     merged: List[str] = []
     i = 0
     while i < len(pieces):
@@ -197,7 +203,7 @@ def _split_subclauses(sentence: str) -> List[str]:
         cleaned = _TRAILING_DELIM_RE.sub("", cur.strip())
         if cleaned:
             merged.append(cleaned)
-    return merged or [sentence]
+    return merged or [cleaned_full]
 
 
 def _token_is_delim(tok: WordSegResult) -> bool:
@@ -977,6 +983,14 @@ def build_ichimoe_token_cards(
                 else surface
             )
             form_chain = _format_form_chain(c, proto, conj_text_fn, base_fn)
+
+            # <~>
+            # Captures canonical conjugation form keys from the ichi.moe card onto TokenCard
+            # so Sentence Breakdown's Conjugations button can highlight matching rows even
+            # for compound and multi-layer forms.
+            # <~>
+            # compute conj_keys via jp_conjugator.conj_keys_from_card(c) when verb_class is conjugatable, else ""
+            # pass conj_keys into TokenCard(...) below
 
             token_cards.append(
                 TokenCard(

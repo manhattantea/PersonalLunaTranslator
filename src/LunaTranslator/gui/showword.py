@@ -2132,6 +2132,12 @@ class WordViewer(QWidget):
         tablayout.addWidget(self.tab)
         tablayout.addWidget(self.textOutput)
 
+    # <~>
+    # Forwards optional surface text and ichi.moe conjugation keys from readingaid's
+    # Conjugations button through SentenceBreakdownWindow's queued signal into ConjugationWindow.
+    # <~>
+    # extend signature with surface: str = "" and conj_keys: str = "" (keep defaults for compatibility)
+    # emit 6 strings: lemma, reading or "", word_class or "", gloss or "", surface or "", conj_keys or ""
     def _js_open_conjugations(
         self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
     ):

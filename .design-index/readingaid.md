@@ -3,28 +3,28 @@ Aliases: "Ichimoe Sentence Context", readingaid, bridging cards, particle cards,
 Map:
 - src/LunaTranslator/cishu/
   - Lookup entry & dispatch -> readingaid.py :: MyCishu.search, _clause_of, _clause_spans, _locate, batch_render
-  - Bridging pipeline -> readingaid.py :: _Row, _Unit, _NATIVE_PATTERNS, _ENDING_WRAPPERS, _CLAUSE_HANDOFF_WRAPPERS, _mecab_spans, _role, _split_rows, _units, _attach_units, _compose_ending, _format_unit_en, _swap_variants_units, MyCishu._main_bar_translation, MyCishu._bridge, MyCishu._translate_batch
+  - Bridging pipeline -> readingaid.py :: _Row, _Unit, _Group, _NATIVE_PATTERNS, _ENDING_WRAPPERS, _CLAUSE_HANDOFF_WRAPPERS, _mecab_spans, _role, _split_rows, _pieces, _groups, _attach_groups, _particle_role_gloss, _compose_ending, _dict_verb_adj_en, _dict_word_piece_en, _swap_variants_groups, MyCishu._main_bar_translation, MyCishu._bridge, MyCishu._translate_batch
   - Renderers -> readingaid.py :: _render_bridge, _render_particle, _render_word, _render_selection, _context_html
-  - Data sources -> readingaid.py :: _cards (ichi.moe), _reconcile_cards_with_mecab (UniDic), _mecab_tokens, _translate / _gtx (Google gtx)
+  - Data sources -> readingaid.py :: _cards (ichi.moe), _reconcile_cards_with_mecab (UniDic), _mecab_tokens, _translate / _gtx (Google gtx); jpdb.py :: Cishu.search, parse_jpdb_entries, get_cached_entry, lookup_fallback
 - src/LunaTranslator/
   - Main-bar active & recent translations -> LunaTranslator.py :: currenttext, currenttranslate_1, history
 - src/LunaTranslator/myutils/
-  - Classic block batch caller -> sentence_breakdown.py :: _run_cishu_block
+  - Breakdown & ichi.moe caller -> sentence_breakdown.py :: _split_subclauses, build_ichimoe_token_cards, _run_cishu_block
 - src/LunaTranslator/defaultconfig/
   - Dictionary args & settings UI -> config.json :: cishu.readingaid.args.bridge_writing
 
 Active:
-- Flat localized-unit table in exact Japanese reading order (no collapsible `<details>` / orphan `▼ →` wrapper, zero duplicate Japanese or repeated full-sentence English).
-- Writing-mode toggle uses **Tategaki** (vertical) and **Yokogaki** (horizontal) labels (`bridge_writing` combo + inline header toggle); Tategaki rotates strictly the leftmost Japanese tokens (`.bc-jp-tok`) while English, badges, and `[Conjugations]` stay horizontal.
-- Top `context → translation` reuses the main bar (`gobject.base.currenttext` / `currenttranslate_1` / `history`) only when the looked-up clause matches a full sentence/clause there; partial ranged selections always translate their own selected span via `gtx`.
-- Native grammar pattern units (`方が 良い`, `ことになってる`, `かもしれない`, `なければならない`, `てみる`, `てしまう`, etc.) render as one unit with quoted pattern meaning and NO verb/adj badges or `[Conjugations]`; badges + `[Conjugations]` appear only on standalone verbs and standalone i-adjectives (never na-adjectives like `好き`).
-- Nominalizer `の` merges with its preceding verb and following particle into one unit (`読む の が` → `reading [Godan] [Conjugations]`) instead of splitting into `"the act of …ing"`.
-- Stacked sentence endings (`んじゃない かしら`, `んです わ`, `ね`, `です ね`) merge onto one final row using `"…"` wrappers with zero `gtx` calls and no abstract labels (`mood`, `framing`); raw JMdict glosses are suppressed on grammatical particles/endings.
-- Quiet hover pairing highlights linked particle/verb rows; broken input surfaces unfilled slots in a `"waiting"` footer with up to 2 particle swaps (`を`/`に`/`で`/`が`/`は`); `batch_render()` keeps classic Sentence Breakdown compact and cache-isolated.
+- 3-column merged-group layout in Yokogaki: left shows atomic pieces (`ichi.moe`/`jpdb` senses — zero `gtx` on pieces) with particles (`は`, `が`, `を`, `に`, `で`, `から`, `って`, `の`) on their own subtle indented sub-row displaying context-aware plain-English roles; right draws a hairline CSS bracket `]` + `→` merging 2+ linked pieces into one natural combined phrase translation (`gtx` batched on complete phrases only); standalone endings/handoffs/interjections render cleanly without a redundant bracket.
+- Tategaki renders as a horizontal right-to-left card strip (`flex-direction: row-reverse; overflow-x: auto`): one group per card with vertical `.bc-jp-tok` on top, compact piece/particle lines in the middle, and `→` combined meaning below.
+- Single full-sentence `ichi.moe` cache (`<= 120` chars kept intact without comma splits) shared across `Sentence Breakdown`, `Look Up Sentence`, and lean `prefetch`; `jpdb.py` passively caches search results with bounded empty-gloss fallback.
+- Top `context → translation` reuses main bar (`gobject.base.currenttext` / `currenttranslate_1` / `history`) for full sentence/clause matches; partial ranged selections translate their own span; full-sentence lookups suppress `<u>` underline spam.
+- Single-token lookups (`lo == hi` in `MyCishu.search`, e.g., clicking a vertical token card in `Sentence Breakdown` into `Look Up Word`) bypass `_render_bridge` and route to `_render_particle` / `_render_word` with tight local `_window` context; only multi-token/full-clause spans (`lo != hi`) render bridging cards.
+- Parser & badge boundaries: standalone verbs and i-adjectives only (never patterns, multi-word `[exp]` idioms, or na-adjectives like `好き`); handles `のかい`/`かい` endings, trailing `っ` emphasis, `もう`/`まだ` negative polarity, `～ないでいい`/`～ていい`/`～てしまった` compounds, double-negative guard, deverbal nouns (`滑り出し` + `から`), receptive verbs (`教わる` + `に` = `"from / by"`), copula te-form `で`, and `って` + quote verbs; `batch_render()` stays compact and cache-isolated.
 
 Ruled Out:
-- Per-token cumulative prefix re-translation (`cascade` diffs repeating the full sentence across rows) — floods long sentences with repeated English and noisy `gtx` flips [USER][OBSERVED]; re-open only if opt-in trace mode is requested.
-- Verbose inline conjugation-chain text (`_form_html`) inside bridging rows — user clicks `[Conjugations]` when needed [USER]; re-open only if inline morphology is requested.
-- Badges or `[Conjugations]` on fused grammar patterns (`方が 良い`, `かもしれない`) or na-adjectives (`好き`) [USER].
-- Canned textbook particle paragraphs (`_particle_info`), unrelated examples (`あどけなさの残る顔`, `ぽたりと`), grammar-tag badges (`[Topic]`, `[Case]`, `mood`, `framing`), `#N` pointers, and ASCII arrow art [USER].
-- Naming the writing-mode toggle "Vertical / Horizontal" or rotating non-Japanese UI elements — use "Tategaki / Yokogaki" on leftmost Japanese tokens only [USER].
+- Per-token cumulative prefix re-translation (`cascade` diffs repeating the full sentence) — floods long sentences [USER][OBSERVED]; re-open only if opt-in trace mode is requested.
+- Verbose inline conjugation essays (`_form_html`), badges on patterns/idioms/na-adjectives, canned textbook paragraphs, abstract grammar-tag badges (`mood`, `framing`), `#N` pointers, and ASCII arrow art [USER].
+- Vertical `.bc-jp-tok` stacked inside a 2-column horizontal table — tall narrow poles with huge whitespace [USER][OBSERVED].
+- Splitting sentences <= 120 chars on `、` before querying `ichi.moe` or eager background `gtx` in `prefetch` [USER][OBSERVED].
+- Isolated rule-based re-conjugation or bare-fragment `gtx` without governing head context (produces `"not unable"`, `"thrust into"`, `"what is Tachibana Sherry?"`, `"to your parents"`, `"in the mood"`) [OBSERVED].
+- Naming the writing-mode toggle "Vertical / Horizontal" — use "Tategaki / Yokogaki" [USER].

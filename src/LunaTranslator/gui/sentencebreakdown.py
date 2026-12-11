@@ -198,6 +198,11 @@ _STRIP_FONT_CTL_RE = re.compile(
 class SentenceBreakdownWindow(closeashidewindow):
     getnewsentencesignal = pyqtSignal(str)
     _progress_signal = pyqtSignal(int, object, str)
+    # <~>
+    # Extends the queued conjugation signal from 4 to 6 string arguments so surface
+    # form and ichi.moe conjugation keys reach ConjugationWindow for row highlighting.
+    # <~>
+    # change _conjugate_signal to pyqtSignal(str, str, str, str, str, str)
     _conjugate_signal = pyqtSignal(str, str, str, str)
     _copy_signal = pyqtSignal(str)
 
@@ -388,6 +393,12 @@ class SentenceBreakdownWindow(closeashidewindow):
             self._conjugationW = win
         return self._conjugationW
 
+    # <~>
+    # Accepts optional surface and conj_keys from the webview JS bridge and forwards
+    # them through _conjugate_signal to ConjugationWindow.show_conjugations.
+    # <~>
+    # add surface: str = "" and conj_keys: str = "" params to _js_conjugate and emit all 6 strings
+    # add surface: str = "" and conj_keys: str = "" params to _open_conjugation_window and pass them to win.show_conjugations(...)
     def _js_conjugate(
         self, lemma: str, reading: str = "", word_class: str = "", gloss: str = ""
     ):
@@ -861,6 +872,13 @@ class SentenceBreakdownWindow(closeashidewindow):
                 rd_attr = html.escape(tc.reading or "", quote=True)
                 wc_attr = html.escape(tc.verb_class or "", quote=True)
                 gl_attr = html.escape(tc.gloss or "", quote=True)
+                # <~>
+                # Attaches the card's conjugated surface and canonical conj_keys to the
+                # Conjugations button so clicking it highlights matching row(s) in ConjugationWindow.
+                # <~>
+                # escape tc.surface as surf_attr and tc.conj_keys as ck_attr
+                # add data-surface="{surf}" data-conj="{ck}" attributes on <button class="sb-conj-btn">
+                # pass this.dataset.surface and this.dataset.conj as 5th and 6th args to sbConjugate(...)
                 tip_text = (
                     "Show conjugations ({})".format(tc.verb_class)
                     if tc.verb_class
@@ -1209,6 +1227,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbLookup(w,s,p,tgt){if(!w)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_lookup)window.LUNAJSObject.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');"
             "else if(window.luna_sb_lookup)window.luna_sb_lookup(w,s||'',p||'',tgt||'phrase');}"
+            # extend sbConjugate JS helper to forward optional surf and ck (5th and 6th args) to luna_sb_conjugate
             "function sbConjugate(lemma,rd,wc,gl){if(!lemma)return;"
             "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_conjugate)window.LUNAJSObject.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');"
             "else if(window.luna_sb_conjugate)window.luna_sb_conjugate(lemma,rd||'',wc||'',gl||'');}"

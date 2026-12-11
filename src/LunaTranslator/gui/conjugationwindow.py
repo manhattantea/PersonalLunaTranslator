@@ -8,7 +8,7 @@ import qtawesome
 import gobject
 from qtsymbols import *
 from myutils.config import globalconfig
-from myutils.jp_conjugator import ConjugationTable, conjugate
+from myutils.jp_conjugator import ConjugationTable, conjugate, match_active_forms
 from cishu.readingaid import _ruby_html
 from gui.dynalang import LDialog, LFormLayout
 from gui.usefulwidget import (
@@ -166,6 +166,8 @@ class ConjugationWindow(closeashidewindow):
 
         self._loaded = False
         self._table: Optional[ConjugationTable] = None
+        # store active_keys: set[str] for lightly highlighted conjugation rows (persists across Polite/Furigana rerenders)
+        self._active_keys: set[str] = set()
         self._render_busy = False
         self._pending_html: Optional[str] = None
         self.header_label: Optional[QLabel] = None
@@ -257,6 +259,14 @@ class ConjugationWindow(closeashidewindow):
 
         self._safe_set_html(self._render_html())
 
+    # <~>
+    # Accepts the clicked word's surface form and canonical ichi.moe conjugation keys,
+    # resolves the active row key set via match_active_forms, and stores it on the
+    # window without changing the user's saved Polite switch.
+    # <~>
+    # extend signature with surface: str = "" and conj_keys: str = ""
+    # compute self._active_keys = match_active_forms(table, surface, conj_keys) after conjugate(...)
+    # leave globalconfig["conjugation_polite"] untouched so the user's Polite toggle stays stable
     def show_conjugations(
         self, lemma: str, reading: str, word_class: str, base_gloss: str = ""
     ):
@@ -372,6 +382,18 @@ class ConjugationWindow(closeashidewindow):
         polite_mode = bool(globalconfig.get("conjugation_polite", False))
         ruby_mode = bool(globalconfig.get("conjugation_ruby", True))
 
+        # <~>
+        # Adds a light blue active-row tint and thin left accent bar for rows matching
+        # the clicked sentence word, matching the existing hover palette in light and dark themes.
+        # <~>
+        # add CSS custom properties on :root:
+        #   light mode: --row-active:rgba(59,130,246,0.11); --row-active-hover:rgba(59,130,246,0.16);
+        #   dark mode:  --row-active:rgba(96,165,250,0.15); --row-active-hover:rgba(96,165,250,0.22);
+        # add rules for table.cj-tbl tbody tr.cj-row-active:
+        #   background:var(--row-active)
+        #   hover background:var(--row-active-hover)
+        #   first-child td gets inset 3px left bar in var(--accent) via box-shadow:inset 3px 0 0 var(--accent)
+        #   .cj-col-form inside .cj-row-active gets color:var(--accent) and font-weight:600
         css = (
             ":root{" + vars_css + ";--bg:#f7f8fa;--card:#ffffff;"
             "--fg:#1e2329;--muted:#667085;--border:#e2e6ec;--accent:#3b82f6;"
@@ -426,6 +448,7 @@ class ConjugationWindow(closeashidewindow):
             "function conjApplyPrefs(varsMap){var root=document.documentElement;"
             "for(var k in varsMap){root.style.setProperty(k,varsMap[k]);}}"
             "function conjSetFontSize(px){document.documentElement.style.setProperty('--conj-fs',px+'px');}"
+            # on initial render, if a tr.cj-row-active exists, call scrollIntoView({block:'nearest'}) inside requestAnimationFrame so off-screen matches stay visible
             "</script>"
         )
 
@@ -488,6 +511,7 @@ class ConjugationWindow(closeashidewindow):
                     if rd and rd != jp
                     else ""
                 )
+            # if entry.key is in self._active_keys, render <tr class="cj-row-active"> instead of <tr>
             rows_html.append(
                 "<tr>"
                 '<td class="cj-col-form">{label}</td>'

@@ -263,6 +263,14 @@ def _conj_button_html(c):
     if len(gloss) > 110:
         gloss = gloss[:107].rsplit(";", 1)[0].rstrip() + "…"
 
+    # <~>
+    # Extracts the clicked word's surface form and canonical ichi.moe conjugation keys
+    # and passes them through data-surface / data-conj attributes on the Conjugations
+    # button so ConjugationWindow can lightly highlight the active form row(s).
+    # <~>
+    # extract surface = c.get("surface", "") and conj_keys = jp_conjugator.conj_keys_from_card(c)
+    # add data-surface="{surf}" and data-conj="{ck}" attributes to the <button> tag below
+    # update onclick call to pass this.dataset.surface and this.dataset.conj as the 5th and 6th args to luna_open_conjugations
     return (
         ' <button type="button" '
         'data-lemma="{lemma}" data-reading="{rd}" data-wcls="{wc}" data-gloss="{gl}" '
@@ -341,6 +349,32 @@ _QUOTE_VERBS = (
     "名乗",
 )
 _MOVE_VERBS = ("行", "い", "来", "く", "帰", "かえ", "戻", "もど")
+_RECEPTIVE_VERBS = (
+    "教わ",
+    "おそわ",
+    "習",
+    "なら",
+    "もら",
+    "貰",
+    "借り",
+    "かり",
+    "受け取",
+    "うけと",
+)
+_CASE_AFTER_NOUN = {
+    "から",
+    "が",
+    "を",
+    "に",
+    "は",
+    "も",
+    "の",
+    "で",
+    "へ",
+    "まで",
+    "より",
+    "と",
+}
 
 _PARTICLES = {
     "から",
@@ -419,8 +453,8 @@ _PARTICLES = {
 
 def _tags(c):
     t = set()
-    for s in c["senses"][:2]:
-        t.update(x.strip() for x in s["pos"].strip("[]").split(",") if x.strip())
+    for s in c.get("senses", [])[:2]:
+        t.update(re.findall(r"[a-zA-Z0-9-]+", s.get("pos") or ""))
     return t
 
 
@@ -429,6 +463,25 @@ def _conj_types(c):
     for part in c.get("parts", []):
         out += _conj_types(part)
     return out
+
+
+_EXP_PRED_ENDINGS = (
+    "ない",
+    "なかった",
+    "たい",
+    "た",
+    "て",
+    "で",
+    "る",
+    "う",
+    "く",
+    "す",
+    "つ",
+    "ぬ",
+    "ぶ",
+    "む",
+    "ぐ",
+)
 
 
 def _kind(c):
@@ -453,6 +506,8 @@ def _kind(c):
         return "prt"
     if tags & {"num", "ctr"}:
         return "num"
+    if any(x.startswith("v") for x in tags) and not (tags & {"n", "pn", "adj-na"}):
+        return "pred"
     if tags & _NOUN_TAGS:
         return "noun"
     if any(x.startswith("v") for x in tags) or tags & _PRED_TAGS:
@@ -460,6 +515,8 @@ def _kind(c):
     if tags & _ADV_TAGS:
         return "adv"
     if "exp" in tags:
+        if c["surface"].endswith(_EXP_PRED_ENDINGS):
+            return "pred"
         return "exp"
     if c["surface"] in _PARTICLES:
         return "prt"
@@ -557,6 +614,15 @@ _NATIVE_PATTERNS = (
     (("しまう",), True, '"end up …ing / completely …"'),
     (("ちゃう",), True, '"end up …ing / completely …"'),
     (("じゃう",), True, '"end up …ing / completely …"'),
+    (("が", "如く"), False, '"as if … / like …"'),
+    (("が", "ごとく"), False, '"as if … / like …"'),
+    (("が如く",), False, '"as if … / like …"'),
+    (("による",), False, '"due to / by means of …"'),
+    (("に", "よる"), False, '"due to / by means of …"'),
+    (("もの", "なのか"), False, '"is it because …?"'),
+    (("もの", "なの", "か"), False, '"is it because …?"'),
+    (("ものなのか",), False, '"is it because …?"'),
+    (("の", "なのか"), False, '"is it that …?"'),
 )
 # Stacked or single sentence endings rendered with "…" wrappers and zero gtx calls.
 _ENDING_WRAPPERS = {
@@ -592,6 +658,13 @@ _ENDING_WRAPPERS = {
     "か": ('"…?"', ""),
     "かな": ('"I wonder if …"', ""),
     "かしら": ('"I wonder if …"', "soft"),
+    "のかい": ('"is it that …?"', "casual question"),
+    "かい": ('"…?"', "casual question"),
+    "んだい": ('"is it that …?"', "casual question"),
+    "だい": ('"is …?"', "casual question"),
+    "のか": ('"is it that …?"', "question"),
+    "のよ": ('"it\'s that …, you know"', "assertive"),
+    "のね": ('"it\'s that …, right?"', "checks agreement"),
     "の": ('"it\'s that …"', "soft explanation"),
     "ん": ('"it\'s that …"', "explains"),
     "です": ('"is …"', "polite"),
@@ -634,6 +707,7 @@ _SLOT_ROLES = {
     "object",
     "path",
     "target",
+    "source_agent",
     "outcome",
     "purpose",
     "agent",
@@ -661,6 +735,7 @@ _SWAP_ELIGIBLE_ROLES = {
     "object",
     "path",
     "target",
+    "source_agent",
     "outcome",
     "place",
     "doer",
@@ -684,21 +759,128 @@ class _Row:
 
 
 class _Unit:
-    """One flat localized row in the popup table, in exact Japanese reading order."""
+    """One atomic visible piece row in reading order (word, particle sub-row, verb/adj, pattern, handoff, ending)."""
 
     __slots__ = ("rows", "kind", "slot", "target", "src", "en", "cue", "badge_card")
 
-    def __init__(self, rows, kind="phrase"):
+    def __init__(self, rows, kind="word"):
         self.rows = rows
-        self.kind = (
-            kind  # "phrase" | "verb" | "adj" | "pattern" | "handoff" | "ending" | "gap"
-        )
+        self.kind = kind
         self.slot = None
         self.target = None
         self.src = ""
         self.en = ""
         self.cue = ""
-        self.badge_card = None  # standalone verb or standalone i-adj card only; None for patterns/na-adj/endings
+        self.badge_card = None
+
+
+class _Group:
+    """One grammatical group of 1..N consecutive pieces, merged on the right with a combined translation."""
+
+    __slots__ = ("pieces", "src", "merged_en", "slot", "target")
+
+    def __init__(self, pieces):
+        self.pieces = list(pieces)
+        self.src = ""
+        self.merged_en = ""
+        self.slot = None
+        self.target = None
+
+    @property
+    def rows(self):
+        return [ri for p in self.pieces for ri in p.rows]
+
+    @property
+    def is_merged(self):
+        return len(self.pieces) >= 2
+
+
+_PARTICLE_PIECE_ROLES = _SLOT_ROLES | {
+    "doer_link",
+    "nominalizer",
+    "adverb",
+    "copula",
+}
+_POLARITY_ROLE_GLOSS = {
+    "anymore": "anymore",
+    "already": "already",
+    "not_yet": "not yet",
+    "still": "still",
+    "emph_tail": "cut-off emphasis",
+}
+
+
+def _particle_role_gloss(row):
+    """Concise plain-English contextual role for an explicit particle sub-row."""
+    role = row.role
+    surf = row.surface
+    if role == "topic":
+        if surf == "では":
+            return "at / in (topic)"
+        if surf == "からは":
+            return "from (topic)"
+        return "topic (as for …)"
+    if role == "contrast":
+        return "contrast (whereas …)"
+    if role == "topic_target":
+        return "in / to (topic)"
+    if role == "doer":
+        return "subject"
+    if role == "object":
+        return "direct object"
+    if role == "path":
+        return "through / along"
+    if role == "source_agent":
+        return "from / by"
+    if role == "agent":
+        return "by (agent)"
+    if role == "causee":
+        return "make / let (target)"
+    if role == "outcome":
+        return "into (result)"
+    if role == "purpose":
+        return "in order to"
+    if role == "target":
+        return "toward" if surf == "へ" else "to / at / in"
+    if role == "place":
+        return "at / by means of"
+    if role == "source":
+        return "from (start)"
+    if role == "after_te":
+        return "after …ing"
+    if role == "until":
+        return "until / up to"
+    if role == "compare":
+        return "than (comparison)"
+    if role == "quote":
+        return 'quote ("…")'
+    if role == "with_and":
+        return "and (etc.)" if surf in ("や", "とか") else "with / and"
+    if role == "cond":
+        return "when / whenever"
+    if role == "conditional":
+        return "if …"
+    if role == "also":
+        return "also / too"
+    if role == "not_even":
+        return "not even"
+    if role == "only":
+        return "nothing but" if surf == "しか" else "only"
+    if role == "doer_link":
+        return "subject (of relative clause)"
+    if role == "nominalizer":
+        return "turns verb into noun"
+    if role == "adverb":
+        return "adverbial (~ly)"
+    if role == "simile_adv":
+        return "like / as if"
+    if role == "or_choice":
+        return "or"
+    if role == "embedded_q":
+        return "whether"
+    if role == "copula":
+        return "is / being"
+    return ""
 
 
 _POS2_CATEGORIES = {
@@ -796,6 +978,8 @@ def _role(rows, i, spans):
     prev_kind = _kind(prev_row.card) if prev_row is not None else None
     next_kind = _kind(next_row.card) if next_row is not None else None
 
+    if surface and all(ch in "っッー〜～" for ch in surface):
+        return "emph_tail"
     if surface == "お" and ("接頭辞" in pos1 or next_kind == "noun"):
         return "polite_prefix"
     if surface == "もう":
@@ -818,13 +1002,34 @@ def _role(rows, i, spans):
         return "conjecture"
     if surface in ("じゃない", "ではない", "んじゃない"):
         return "neg_copula"
-    if surface in ("じゃないか", "んじゃないか", "んじゃないかな", "んじゃないかしら"):
+    if surface in (
+        "じゃないか",
+        "んじゃないか",
+        "んじゃないかな",
+        "んじゃないかしら",
+        "のかい",
+        "んだい",
+        "だい",
+        "のか",
+    ):
+        return "ending_question"
+    if surface == "かい" and (
+        next_row is None
+        or (
+            prev_row is not None
+            and (
+                prev_row.surface in ("の", "ん")
+                or prev_kind in ("pred", "te")
+                or prev_row.role in ("copula", "neg_copula", "ending_explain")
+            )
+        )
+    ):
         return "ending_question"
     if surface in ("んですわ", "んだね", "んだよ"):
         return "ending_explain"
-    if surface in ("ですね", "だね"):
+    if surface in ("ですね", "だね", "のね"):
         return "ending_agree"
-    if surface in ("ですよ", "だよ"):
+    if surface in ("ですよ", "だよ", "のよ"):
         return "ending_assert"
     if surface in ("だろう", "でしょう"):
         return "conjecture"
@@ -834,7 +1039,19 @@ def _role(rows, i, spans):
         return "ending_question"
     if surface in _EXPLAIN_ENDINGS:
         return "ending_explain"
+    if surface == "で" and ("助動詞" in pos2 or _base(card) == "だ"):
+        return "copula"
     if _kind(card) in ("pred", "te") and surface not in _COPULAS:
+        # Deverbal stem nouns (e.g. 滑り出し [n] + Continuative stem) before a case particle stay nouns.
+        ctypes = _conj_types(card)
+        if (
+            ctypes
+            and all(t.startswith("Continuative") for t in ctypes)
+            and (_tags(card) & {"n", "n-adv", "n-t"})
+            and next_row is not None
+            and next_row.surface in _CASE_AFTER_NOUN
+        ):
+            return "content"
         return "head"
     if "連体詞" in pos2 or surface in (
         "この",
@@ -860,6 +1077,11 @@ def _role(rows, i, spans):
             "じゃない",
             "じゃないか",
             "ではない",
+            "かい",
+            "か",
+            "よ",
+            "ね",
+            "わ",
         )
     ):
         return "ending_explain"
@@ -937,11 +1159,13 @@ def _role(rows, i, spans):
             return "causee"
         if prev_kind in ("pred", "te") and next_head_base.startswith(_MOVE_VERBS):
             return "purpose"
+        if next_head_base.startswith(_RECEPTIVE_VERBS):
+            return "source_agent"
         if next_head_base in ("なる", "成る", "する", "為る"):
             return "outcome"
         return "target"
     if surface == "で":
-        if "助動詞" in pos2:
+        if "助動詞" in pos2 or _base(card) == "だ":
             return "copula"
         if prev_row is None:
             return "so_therefore"
@@ -970,7 +1194,9 @@ def _role(rows, i, spans):
     if surface == "から":
         if prev_kind == "te":
             return "after_te"
-        if prev_kind == "pred" or (
+        if (
+            prev_kind == "pred" and (prev_row is None or prev_row.role != "content")
+        ) or (
             prev_row is not None
             and prev_row.role in ("copula", "neg_copula", "conjecture")
         ):
@@ -1071,13 +1297,22 @@ def _card_word_class(card):
 def _is_badgeable_card(card):
     if not card or _is_particle(card):
         return False
+    types = _conj_types(card)
+    if types and all(t.startswith("Adjective Stem") for t in types):
+        return False
     if _kind(card) in ("noun", "prt", "num"):
         return False
     wcls = _card_word_class(card)
     if not wcls or not jp_conjugator.is_conjugatable(wcls):
         return False
+    tags = _tags(card)
     lemma, reading = _conj_lemma_reading(card, wcls)
     if not lemma:
+        return False
+    # Multi-word verbal idioms (e.g. 息を呑む, 目が離せない) should not carry broken verb badges.
+    if ("exp" in tags and wcls != "i-adj") or any(
+        p in lemma for p in ("を", "に", "で", "は")
+    ):
         return False
     return jp_conjugator.conjugate(lemma, reading, wcls) is not None
 
@@ -1297,6 +1532,23 @@ def _units(clause, rows):
                 kind = "adj"
             else:
                 kind = "verb"
+            # Merge negative-verb + final か invitation (e.g. していかないか -> "how about doing...?").
+            if kind == "verb" and _is_neg(row.card):
+                nxt_q = _next_non_gap_same_seg(rows, i)
+                if (
+                    nxt_q is not None
+                    and rows[nxt_q].surface == "か"
+                    and rows[nxt_q].role == "ending_question"
+                    and _next_non_gap_same_seg(rows, nxt_q) is None
+                ):
+                    span = list(range(i, nxt_q + 1))
+                    u = _Unit(pending_gaps + span, kind="verb")
+                    pending_gaps = []
+                    u.badge_card = row.card if badgeable else None
+                    u.src = clause[row.start : rows[nxt_q].end].strip()
+                    units.append(u)
+                    i = nxt_q + 1
+                    continue
             u = _Unit(pending_gaps + [i], kind=kind)
             pending_gaps = []
             u.badge_card = row.card if badgeable else None
@@ -1414,6 +1666,362 @@ def _units(clause, rows):
     return merged
 
 
+def _pieces(clause, rows):
+    """Partition reading-order rows into atomic visible pieces with explicit particle sub-rows."""
+    pieces = []
+    pending_gaps = []
+    i = 0
+    n = len(rows)
+
+    while i < n:
+        row = rows[i]
+        if row.card is None:
+            stripped = row.surface.strip()
+            if pieces and stripped and all(ch in _TRAILING_ATTACH for ch in stripped):
+                pieces[-1].rows.append(i)
+            else:
+                pending_gaps.append(i)
+            i += 1
+            continue
+
+        if row.role == "emph_tail":
+            u = _Unit(pending_gaps + [i], kind="interj")
+            pending_gaps = []
+            u.en = _POLARITY_ROLE_GLOSS["emph_tail"]
+            u.src = row.surface
+            pieces.append(u)
+            i += 1
+            continue
+
+        pat = _match_native_pattern(rows, i)
+        if pat is not None:
+            consumed, meaning = pat
+            u = _Unit(pending_gaps + consumed, kind="pattern")
+            pending_gaps = []
+            u.en = meaning
+            u.src = _unit_src_span(clause, rows, consumed)
+            pieces.append(u)
+            i = consumed[-1] + 1
+            continue
+
+        ending_span = _is_ending_stack_start(rows, i)
+        if ending_span is not None:
+            u = _Unit(pending_gaps + ending_span, kind="ending")
+            pending_gaps = []
+            u.src = "".join(
+                rows[ri].surface for ri in ending_span if rows[ri].card is not None
+            )
+            pieces.append(u)
+            i = ending_span[-1] + 1
+            continue
+
+        handoff_en = _handoff_wrapper(rows, i)
+        if handoff_en is not None:
+            span = [i]
+            nxt_i = i + 1
+            if (
+                nxt_i < n
+                and rows[nxt_i].card is None
+                and rows[nxt_i].surface.strip() in ("、", ",")
+            ):
+                span.append(nxt_i)
+                nxt_i += 1
+            u = _Unit(pending_gaps + span, kind="handoff")
+            pending_gaps = []
+            u.en = handoff_en
+            u.src = row.surface
+            pieces.append(u)
+            i = nxt_i
+            continue
+
+        badgeable = _is_badgeable_card(row.card)
+        if row.role == "head" or badgeable:
+            wcls = _card_word_class(row.card) if badgeable else ""
+            if wcls == "i-adj" or (
+                not badgeable and (_tags(row.card) & {"adj-i", "adj-ix"})
+            ):
+                kind = "adj"
+            else:
+                kind = "verb"
+            if kind == "verb" and _is_neg(row.card):
+                nxt_q = _next_non_gap_same_seg(rows, i)
+                if (
+                    nxt_q is not None
+                    and rows[nxt_q].surface == "か"
+                    and rows[nxt_q].role == "ending_question"
+                    and _next_non_gap_same_seg(rows, nxt_q) is None
+                ):
+                    span = list(range(i, nxt_q + 1))
+                    u = _Unit(pending_gaps + span, kind="verb")
+                    pending_gaps = []
+                    u.badge_card = row.card if badgeable else None
+                    u.src = clause[row.start : rows[nxt_q].end].strip()
+                    pieces.append(u)
+                    i = nxt_q + 1
+                    continue
+            u = _Unit(pending_gaps + [i], kind=kind)
+            pending_gaps = []
+            u.badge_card = row.card if badgeable else None
+            u.src = row.surface
+            pieces.append(u)
+            i += 1
+            continue
+
+        if row.role in _PARTICLE_PIECE_ROLES:
+            u = _Unit(pending_gaps + [i], kind="particle")
+            pending_gaps = []
+            u.slot = row.role if row.role in _SLOT_ROLES else None
+            u.en = _particle_role_gloss(row)
+            u.src = row.surface
+            pieces.append(u)
+            i += 1
+            continue
+
+        if row.role in ("anymore", "already", "not_yet", "still"):
+            u = _Unit(pending_gaps + [i], kind="word")
+            pending_gaps = []
+            u.en = _POLARITY_ROLE_GLOSS[row.role]
+            u.src = row.surface
+            pieces.append(u)
+            i += 1
+            continue
+
+        # Accumulate contiguous noun/modifier phrase (e.g. その話し方, 橘シェリー, 中性的な見た目の少女)
+        word_rows = pending_gaps + [i]
+        pending_gaps = []
+        i += 1
+        while i < n:
+            cur = rows[i]
+            if cur.card is None:
+                if any(ch in _PUNCT_BREAK for ch in cur.surface):
+                    break
+                nxt = _next_non_gap_same_seg(rows, i)
+                if nxt is None:
+                    break
+                nxt_r = rows[nxt]
+                if (
+                    nxt_r.role == "emph_tail"
+                    or nxt_r.role in _PARTICLE_PIECE_ROLES
+                    or nxt_r.role in ("anymore", "already", "not_yet", "still")
+                    or _match_native_pattern(rows, nxt) is not None
+                    or _is_ending_stack_start(rows, nxt) is not None
+                    or _handoff_wrapper(rows, nxt) is not None
+                    or nxt_r.role == "head"
+                    or _is_badgeable_card(nxt_r.card)
+                ):
+                    break
+                word_rows.append(i)
+                i += 1
+                continue
+            if (
+                cur.role == "emph_tail"
+                or cur.role in _PARTICLE_PIECE_ROLES
+                or cur.role in ("anymore", "already", "not_yet", "still")
+                or _match_native_pattern(rows, i) is not None
+                or _is_ending_stack_start(rows, i) is not None
+                or _handoff_wrapper(rows, i) is not None
+                or cur.role == "head"
+                or _is_badgeable_card(cur.card)
+            ):
+                break
+            word_rows.append(i)
+            i += 1
+
+        u = _Unit(word_rows, kind="word")
+        u.src = _unit_src_span(clause, rows, word_rows)
+        pieces.append(u)
+
+    if pending_gaps:
+        if pieces:
+            pieces[-1].rows.extend(pending_gaps)
+        else:
+            u = _Unit(pending_gaps, kind="gap")
+            u.src = clause
+            pieces.append(u)
+
+    merged = []
+    for u in pieces:
+        if all(rows[ri].card is None for ri in u.rows):
+            if merged:
+                merged[-1].rows.extend(u.rows)
+            else:
+                merged.append(u)
+        else:
+            if merged and all(rows[ri].card is None for ri in merged[-1].rows):
+                u.rows = merged[-1].rows + u.rows
+                merged[-1] = u
+            else:
+                merged.append(u)
+    return merged
+
+
+def _piece_has_trailing_break(piece, rows):
+    for ri in reversed(piece.rows):
+        if rows[ri].card is None:
+            if any(ch in _PUNCT_BREAK for ch in rows[ri].surface):
+                return True
+        else:
+            break
+    return False
+
+
+def _groups(clause, rows, pieces):
+    """Group consecutive pieces into tight grammatical units that merge cleanly on the right."""
+    groups = []
+    buf = []
+
+    def _flush():
+        nonlocal buf
+        if not buf:
+            return
+        g = _Group(buf)
+        all_ris = g.rows
+        g.src = _unit_src_span(clause, rows, all_ris)
+        # If group closes on a slot particle with no head inside, record its slot for linking/waiting.
+        has_head = any(p.kind in ("verb", "adj", "pattern") for p in buf)
+        if not has_head:
+            for p in reversed(buf):
+                if p.kind == "particle" and p.slot is not None:
+                    g.slot = p.slot
+                    break
+        groups.append(g)
+        buf = []
+
+    n = len(pieces)
+    for pi, piece in enumerate(pieces):
+        nxt = pieces[pi + 1] if pi + 1 < n else None
+
+        if piece.kind in ("handoff", "ending", "interj", "gap"):
+            _flush()
+            g = _Group([piece])
+            g.src = piece.src
+            groups.append(g)
+            continue
+
+        has_head = any(p.kind in ("verb", "adj", "pattern") for p in buf)
+        has_slot_prt = any(p.kind == "particle" and p.slot is not None for p in buf)
+
+        # Keep topic/contrast phrases crisp (e.g. その話し方は, 私は) in their own merged group.
+        if piece.kind == "particle" and piece.slot in (
+            "topic",
+            "contrast",
+            "topic_target",
+        ):
+            buf.append(piece)
+            _flush()
+            continue
+
+        # Close after a comma/punctuation break attached to this piece.
+        if _piece_has_trailing_break(piece, rows):
+            buf.append(piece)
+            _flush()
+            continue
+
+        # Close relative-clause noun+particle group (e.g. 空気を読めない 少女 が) when not immediately feeding a verb.
+        if (
+            has_head
+            and piece.kind == "particle"
+            and piece.slot is not None
+            and (nxt is None or nxt.kind not in ("verb", "adj", "pattern", "particle"))
+        ):
+            buf.append(piece)
+            _flush()
+            continue
+
+        # Close adverbial/source phrase (e.g. 滑り出し から) when another noun phrase intervenes before the verb.
+        if (
+            piece.kind == "particle"
+            and piece.slot
+            in ("source", "place", "until", "compare", "after_te", "with_and")
+            and nxt is not None
+            and nxt.kind not in ("verb", "adj", "pattern", "particle")
+        ):
+            buf.append(piece)
+            _flush()
+            continue
+
+        buf.append(piece)
+
+        if piece.kind in ("verb", "adj", "pattern"):
+            # Keep nominalizer (読む の が, 笑った の は) or post-verb pattern (行った 方が良い) in the same group.
+            if nxt is not None and (
+                (
+                    nxt.kind == "particle"
+                    and rows[
+                        next(ri for ri in nxt.rows if rows[ri].card is not None)
+                    ].role
+                    == "nominalizer"
+                )
+                or nxt.kind == "pattern"
+            ):
+                continue
+            # Keep relative verb + modified noun (空気を読めない 少女 が) together when no argument preceded it.
+            if (
+                not has_slot_prt
+                and nxt is not None
+                and nxt.kind == "word"
+                and len(buf) <= 2
+            ):
+                continue
+            _flush()
+            continue
+
+        if len(buf) >= 5 and piece.kind == "particle":
+            _flush()
+
+    _flush()
+    return groups
+
+
+def _attach_groups(groups, rows):
+    receivers = [
+        gi
+        for gi, g in enumerate(groups)
+        if any(p.kind in ("verb", "adj", "pattern") for p in g.pieces)
+    ]
+    for gi, grp in enumerate(groups):
+        if grp.slot is None:
+            continue
+        later = [r for r in receivers if r > gi]
+        if not later:
+            grp.target = None
+        elif grp.slot in ("topic", "contrast", "topic_target"):
+            grp.target = later[-1]
+        else:
+            grp.target = later[0]
+
+
+def _group_slot_ri(group, rows):
+    if group.slot is None:
+        return None
+    for ri in reversed(group.rows):
+        if rows[ri].card is not None:
+            return ri
+    return None
+
+
+def _swap_variants_groups(clause, rows, groups):
+    out = []
+    for grp in groups:
+        if grp.target is not None or grp.slot not in _SWAP_ELIGIBLE_ROLES:
+            continue
+        slot_ri = _group_slot_ri(grp, rows)
+        if slot_ri is None:
+            continue
+        row = rows[slot_ri]
+        p = row.surface
+        variants = [
+            (alt, clause[: row.start] + alt + clause[row.end :])
+            for alt in _SWAP_PARTICLES
+            if alt != p
+        ]
+        if variants:
+            out.append((slot_ri, variants))
+            if len(out) >= 2:
+                break
+    return out
+
+
 def _attach_units(units, rows):
     receivers = [
         ui for ui, u in enumerate(units) if u.kind in ("verb", "adj", "pattern")
@@ -1503,8 +2111,355 @@ def _compose_ending(unit, rows):
     return wrapper, ", ".join(cues)
 
 
+_KEEP_CAPS_WORDS = {"I", "I'm", "I'll", "I'd", "I've", "OK", "TV", "AI"}
+
+
+def _normalize_en_case(text):
+    text = (text or "").strip()
+    if not text:
+        return ""
+    if text[0] in ('"', "'", "("):
+        return text
+    first_word = text.split(" ", 1)[0].rstrip(",.!?;:")
+    if first_word in _KEEP_CAPS_WORDS or (len(first_word) > 1 and first_word.isupper()):
+        return text
+    if text[0].isupper() and (len(text) == 1 or text[1].islower()):
+        return text[0].lower() + text[1:]
+    return text
+
+
+def _clean_gloss(raw_gloss, max_items=2, max_len=46):
+    if not raw_gloss:
+        return ""
+    parts = []
+    for seg in raw_gloss.split(";"):
+        seg = seg.strip()
+        if not seg:
+            continue
+        compact = re.sub(r"\s*\([^)]*\)", "", seg).strip()
+        cand = compact or seg
+        if cand and cand not in parts:
+            parts.append(cand)
+        if len(parts) >= max_items:
+            break
+    if not parts:
+        return ""
+    out = parts[0]
+    if len(parts) > 1 and len(out) <= 18 and len(out) + 3 + len(parts[1]) <= max_len:
+        out = out + " / " + parts[1]
+    if len(out) > max_len:
+        out = out[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;") + "…"
+    return _normalize_en_case(out)
+
+
+def _card_primary_gloss(card, jpdb_lookup=None):
+    if not card:
+        return ""
+    senses = card.get("senses") or []
+    if senses and senses[0].get("gloss"):
+        return senses[0]["gloss"]
+    parts = card.get("parts") or []
+    if parts:
+        for p in parts:
+            ps = p.get("senses") or []
+            if ps and ps[0].get("gloss"):
+                return ps[0]["gloss"]
+    if callable(jpdb_lookup):
+        ent = jpdb_lookup(card)
+        if ent and ent.get("glosses"):
+            return "; ".join(ent["glosses"][:2])
+    return ""
+
+
+def _outer_conj_flags(card):
+    """Return (primary_ctype, is_neg, is_formal) from a card's outermost conjugation layer."""
+    conjs = card.get("conj") or []
+    if not conjs:
+        return "", _is_neg(card), False
+    alts = conjs[-1]
+    ctype, neg, formal = alts[0][:3]
+    is_neg = neg or _is_neg(card)
+    is_formal = any(p[2] for layer in conjs for p in layer)
+    return ctype, is_neg, is_formal
+
+
+def _strip_leading_to(text):
+    return re.sub(r"^to\s+", "", (text or "").strip(), flags=re.I).strip()
+
+
+_NEG_PREFIXES = (
+    "not ",
+    "no ",
+    "never ",
+    "unable ",
+    "cannot ",
+    "can't ",
+    "don't ",
+    "doesn't ",
+    "didn't ",
+    "fail to ",
+)
+
+
+def _already_negative(text):
+    low = (text or "").strip().lower()
+    return any(low.startswith(p) for p in _NEG_PREFIXES)
+
+
+def _dict_verb_adj_en(unit, rows, jpdb_lookup=None):
+    """Build concise, pronoun-free English for verb/adj units using ichi.moe/jpdb + jp_conjugator."""
+    non_gap = [rows[ri] for ri in unit.rows if rows[ri].card is not None]
+    if not non_gap:
+        return "", ""
+
+    is_quoted = (
+        len(non_gap) >= 2 and non_gap[0].surface == "と" and non_gap[0].role == "quote"
+    )
+    is_invitation = (
+        len(non_gap) >= 2
+        and non_gap[-1].surface == "か"
+        and non_gap[-1].role == "ending_question"
+        and _is_neg(non_gap[0].card)
+    )
+    is_nominalized = (
+        len(non_gap) >= 2
+        and non_gap[1].surface == "の"
+        and non_gap[1].role == "nominalizer"
+    )
+
+    head_row = non_gap[1] if is_quoted else non_gap[0]
+    card = head_row.card
+    raw_gloss = _card_primary_gloss(card, jpdb_lookup=jpdb_lookup)
+    if not raw_gloss:
+        return "", ""
+
+    is_adj = unit.kind == "adj" or bool(_tags(card) & {"adj-i", "adj-ix"})
+    clean_primary = _clean_gloss(raw_gloss, max_items=1, max_len=40)
+    clean_pair = _clean_gloss(raw_gloss, max_items=2, max_len=44)
+    inf = jp_conjugator._inflect_english(clean_primary, is_adj=is_adj)
+    base_no_to = _strip_leading_to(clean_primary)
+    gerund = inf.get("te_form", "").split(" / ", 1)[0].strip()
+
+    parts = card.get("parts") or []
+    aux_base = _base(parts[-1]) if len(parts) >= 2 else ""
+    ctype, neg, formal = _outer_conj_flags(parts[-1] if len(parts) >= 2 else card)
+    all_formal = formal or any(
+        p[2] for part in parts for layer in (part.get("conj") or []) for p in layer
+    )
+    cue = "polite" if all_formal else ""
+
+    if is_invitation:
+        if gerund and gerund != base_no_to:
+            return "how about {}?".format(gerund), cue
+        return "won't we {}?".format(base_no_to), cue
+
+    # Compound auxiliary patterns (ないでいい, ていい, ている/ていた, てくる/てきた, てもらう/させてもらう, てしまう)
+    if len(parts) >= 2:
+        p0_types = _conj_types(parts[0])
+        if aux_base in ("いい", "良い", "よい"):
+            if any(_is_neg(p) for p in parts[:-1]):
+                return "don't have to {}".format(base_no_to), cue
+            return "okay to {}".format(base_no_to), cue
+        if aux_base in ("もらう", "貰う"):
+            if any(t.startswith("Causative") for t in p0_types):
+                return "let (me) {}".format(base_no_to), cue
+            return "have someone {}".format(base_no_to), cue
+        if aux_base in ("いる", "居る", "てる", "てた"):
+            if ctype.startswith("Past"):
+                form = "wasn't {}".format(gerund) if neg else "was {}".format(gerund)
+            elif neg:
+                form = "not {}".format(gerund)
+            else:
+                form = gerund
+            if is_nominalized:
+                return ("who " + form) if ctype.startswith("Past") else form, cue
+            return form, cue
+        if aux_base in ("しまう", "ちゃう", "じゃう"):
+            if ctype.startswith("Past"):
+                return "ended up {}".format(gerund), cue
+            return "end up {}".format(gerund), cue
+        if aux_base in ("くる", "来る"):
+            if ctype.startswith("Past"):
+                en_past = inf.get("past") or base_no_to
+                if is_nominalized:
+                    return "who {}".format(en_past), cue
+                return en_past, cue
+            if is_nominalized:
+                return gerund or base_no_to, cue
+            return base_no_to, cue
+
+    surf = card.get("surface") or ""
+    if surf.endswith(("ないでいい", "なくていい")):
+        return "don't have to {}".format(base_no_to), cue
+    if surf.endswith(("てしまった", "でしまった", "ちゃった", "じゃった")):
+        return "ended up {}".format(gerund), cue
+
+    # Nominalized verb (読むのが, 笑ったのは)
+    if is_nominalized:
+        if ctype.startswith("Past"):
+            en_past = inf.get("negative_past" if neg else "past") or base_no_to
+            return "who {}".format(en_past), cue
+        if neg and not _already_negative(base_no_to):
+            return "not {}".format(gerund or base_no_to), cue
+        return gerund or base_no_to, cue
+
+    # Multi-word [exp] verbal idioms (e.g. 目が離せない) whose gloss already captures polarity
+    if "exp" in _tags(card) and not card.get("conj") and not parts:
+        return _strip_leading_to(clean_pair), cue
+
+    if is_adj:
+        if ctype.startswith("Adverbial"):
+            return "{}, …".format(inf.get("non_past") or clean_primary), cue
+        if ctype.startswith("Conditional"):
+            return inf.get("conditional") or ("if " + clean_primary), cue
+        if ctype.startswith("Provisional"):
+            return inf.get("provisional") or ("if " + clean_primary), cue
+        if ctype.startswith("Past"):
+            return inf.get("negative_past" if neg else "past") or clean_primary, cue
+        if ctype.startswith("Conjunctive"):
+            return "{}, …".format(inf.get("non_past") or clean_primary), cue
+        if neg and not _already_negative(clean_primary):
+            return inf.get("negative") or ("not " + clean_primary), cue
+        return clean_pair, cue
+
+    if ctype.startswith("Causative-Passive"):
+        res = inf.get("causative_passive", base_no_to)
+    elif ctype.startswith("Causative"):
+        res = inf.get("causative", base_no_to)
+    elif ctype.startswith("Passive"):
+        res = (
+            "not " + inf.get("passive", base_no_to)
+            if (neg and not _already_negative(base_no_to))
+            else inf.get("passive", base_no_to)
+        )
+    elif ctype.startswith("Potential"):
+        if neg:
+            res = (
+                base_no_to
+                if _already_negative(base_no_to)
+                else "can't {}".format(base_no_to)
+            )
+        else:
+            res = inf.get("potential", base_no_to)
+    elif ctype.startswith("Volitional"):
+        res = inf.get("volitional", base_no_to)
+    elif ctype.startswith("Imperative"):
+        res = (
+            "don't {}!".format(base_no_to) if neg else inf.get("imperative", base_no_to)
+        )
+    elif ctype.startswith("Provisional"):
+        res = (
+            "if not {}".format(base_no_to)
+            if (neg and not _already_negative(base_no_to))
+            else inf.get("provisional", base_no_to)
+        )
+    elif ctype.startswith("Conditional"):
+        res = (
+            "if not {}".format(base_no_to)
+            if (neg and not _already_negative(base_no_to))
+            else inf.get("conditional", base_no_to)
+        )
+    elif ctype.startswith("Conjunctive"):
+        res = (
+            "without {}".format(gerund)
+            if (neg and not _already_negative(base_no_to))
+            else "{}, …".format(gerund or base_no_to)
+        )
+    elif ctype.startswith("Continuative"):
+        res = "{}, …".format(base_no_to)
+    elif ctype.startswith("Past"):
+        res = inf.get(
+            "negative_past" if (neg and not _already_negative(base_no_to)) else "past",
+            base_no_to,
+        )
+    elif neg:
+        res = (
+            base_no_to if _already_negative(base_no_to) else "not {}".format(base_no_to)
+        )
+    else:
+        res = _strip_leading_to(clean_pair)
+
+    return _normalize_en_case(res), cue
+
+
+def _dict_word_piece_en(piece, rows, jpdb_lookup=None):
+    """Resolve a content word or multi-token noun phrase piece locally from ichi.moe/jpdb."""
+    non_gap = [rows[ri] for ri in piece.rows if rows[ri].card is not None]
+    if not non_gap:
+        return ""
+    if len(non_gap) == 1:
+        r0 = non_gap[0]
+        if r0.role in _POLARITY_ROLE_GLOSS:
+            return _POLARITY_ROLE_GLOSS[r0.role]
+        raw_g = _card_primary_gloss(r0.card, jpdb_lookup=jpdb_lookup)
+        return (
+            _strip_leading_to(_clean_gloss(raw_g, max_items=2, max_len=44))
+            if raw_g
+            else ""
+        )
+
+    # Multi-token noun phrase inside a group: join concise non-particle glosses cleanly.
+    bits = []
+    for r in non_gap:
+        if r.surface in ("の", "な") and r.role == "noun_link":
+            continue
+        raw_g = _card_primary_gloss(r.card, jpdb_lookup=jpdb_lookup)
+        if raw_g:
+            g = _strip_leading_to(_clean_gloss(raw_g, max_items=1, max_len=24))
+            if g and g not in bits:
+                bits.append(g)
+        if len(bits) >= 3:
+            break
+    return " · ".join(bits)
+
+
+def _dict_phrase_en(unit, rows, jpdb_lookup=None):
+    """Resolve copula, adverbs, and simple 1-word phrases directly from ichi.moe/jpdb without gtx."""
+    non_gap = [rows[ri] for ri in unit.rows if rows[ri].card is not None]
+    if not non_gap:
+        return "", ""
+
+    if len(non_gap) == 1:
+        r0 = non_gap[0]
+        if r0.role == "copula":
+            return '"is … / being …"', ""
+        raw_g = _card_primary_gloss(r0.card, jpdb_lookup=jpdb_lookup)
+        if raw_g:
+            return _strip_leading_to(_clean_gloss(raw_g, max_items=2, max_len=44)), ""
+        return "", ""
+
+    # Adverb + と (e.g. すらり と -> slender, well-proportioned)
+    if len(non_gap) == 2 and non_gap[1].surface == "と" and non_gap[1].role == "adverb":
+        raw_g = _card_primary_gloss(non_gap[0].card, jpdb_lookup=jpdb_lookup)
+        if raw_g:
+            return _clean_gloss(raw_g, max_items=1, max_len=44), ""
+
+    # Single content word + copula (e.g. 誰 で -> who (being …))
+    if len(non_gap) == 2 and non_gap[1].role == "copula":
+        raw_g = _card_primary_gloss(non_gap[0].card, jpdb_lookup=jpdb_lookup)
+        if raw_g:
+            g = _strip_leading_to(_clean_gloss(raw_g, max_items=1, max_len=36))
+            return "{} (is …)".format(g), ""
+
+    # Single content word + bare case/topic particle (を/が/は/も) avoids imperative/Title-Case gtx errors.
+    if (
+        len(non_gap) == 2
+        and non_gap[0].role == "content"
+        and non_gap[1].surface in ("を", "が", "は", "も")
+        and non_gap[1].role in ("object", "doer", "topic", "contrast", "also")
+    ):
+        raw_g = _card_primary_gloss(non_gap[0].card, jpdb_lookup=jpdb_lookup)
+        if raw_g:
+            g = _strip_leading_to(_clean_gloss(raw_g, max_items=1, max_len=40))
+            if non_gap[1].role == "also":
+                return "also " + g, ""
+            return g, ""
+
+    return "", ""
+
+
 def _format_unit_en(unit, rows, raw_en):
-    raw_en = (raw_en or "").strip()
+    raw_en = _normalize_en_case(raw_en)
     last_row = next(
         (rows[ri] for ri in reversed(unit.rows) if rows[ri].card is not None), None
     )
@@ -2406,10 +3361,58 @@ class MyCishu(cishubase):
                         return tp.strip()
         return ""
 
-    def _bridge(self, clause, cards):
-        """Build flat localized-unit data for one clause: rows, units, localized English, and swaps."""
+    @staticmethod
+    def _clause_has_question(clause, sentence=None):
+        if not clause:
+            return False
+        if "?" in clause or "？" in clause:
+            return True
+        if not sentence:
+            return False
+        idx = sentence.find(clause)
+        if idx < 0:
+            return False
+        tail = sentence[idx + len(clause) : idx + len(clause) + 6]
+        m = re.match(r"[」』）】）》\"'\s]*([!?！？]+)", tail)
+        return bool(m and ("?" in m.group(1) or "？" in m.group(1)))
+
+    def _make_jpdb_lookup(self):
+        try:
+            from cishu import jpdb as _jpdb_mod
+        except Exception:
+            return None
+        budget = [2]
+
+        def _lookup(card):
+            if not card:
+                return None
+            surf = (card.get("surface") or "").strip()
+            base = _base(card).strip()
+            for key in (surf, base):
+                if key:
+                    hit = _jpdb_mod.get_cached_entry(key)
+                    if hit:
+                        return hit
+            if budget[0] <= 0 or getattr(self, "proxysession", None) is None:
+                return None
+            query = base or surf
+            if not query:
+                return None
+            budget[0] -= 1
+            return _jpdb_mod.lookup_fallback(
+                query,
+                proxysession=self.proxysession,
+                headers=getattr(self, "headers", None),
+                timeout=3,
+            )
+
+        return _lookup
+
+    def _bridge(self, clause, cards, is_question=False, main_bar_en=""):
+        """Build 2-tier grouped data: local piece/particle meanings (ichi.moe/jpdb) + merged-group gtx."""
+        cache_key = (clause, bool(is_question))
         with self._cache_lock:
-            cached = self._bridge_cache.get(clause)
+            cached = self._bridge_cache.get(cache_key)
             if cached is not None:
                 return cached
 
@@ -2417,31 +3420,121 @@ class MyCishu(cishubase):
         rows = _split_rows(clause, cards)
         for i in range(len(rows)):
             rows[i].role = _role(rows, i, spans)
+        if is_question:
+            last_ng = next((r for r in reversed(rows) if r.card is not None), None)
+            if (
+                last_ng is not None
+                and last_ng.surface in ("の", "ん")
+                and last_ng.role == "ending_explain"
+            ):
+                last_ng.role = "ending_question"
 
-        units = _units(clause, rows)
-        _attach_units(units, rows)
-        swap_specs = _swap_variants_units(clause, rows, units)
+        pieces = _pieces(clause, rows)
+        groups = _groups(clause, rows, pieces)
+        _attach_groups(groups, rows)
+        swap_specs = _swap_variants_groups(clause, rows, groups)
+        jpdb_lookup = self._make_jpdb_lookup()
 
-        to_tr = [clause]
-        for unit in units:
-            if unit.kind in ("phrase", "verb", "adj") and unit.src:
-                to_tr.append(unit.src)
+        # 1. Resolve EVERY atomic piece locally (ichi.moe / jpdb / particle roles — zero gtx on pieces).
+        for p in pieces:
+            if p.kind == "ending":
+                p.en, p.cue = _compose_ending(p, rows)
+                if is_question and p.en == '"it\'s that …"' and p.src in ("の", "ん"):
+                    p.en, p.cue = '"…?"', "question"
+            elif p.kind in ("pattern", "handoff", "interj", "particle", "gap"):
+                pass
+            elif p.kind in ("verb", "adj"):
+                d_en, d_cue = _dict_verb_adj_en(p, rows, jpdb_lookup=jpdb_lookup)
+                p.en = d_en
+                if d_cue:
+                    p.cue = d_cue
+            else:
+                if not p.en:
+                    p.en = _dict_word_piece_en(p, rows, jpdb_lookup=jpdb_lookup)
+
+        # 2. Batch-translate ONLY complete merged groups (2+ pieces), standalone multi-card word groups,
+        #    clause fallback (only when main-bar translation is absent), and broken-input swaps.
+        to_tr = []
+        if not main_bar_en or swap_specs:
+            to_tr.append(clause)
+        group_tr_srcs = []
+        for gi, grp in enumerate(groups):
+            if grp.is_merged and grp.src:
+                # Skip redundant gtx when the merged group is just topic pronoun + は (e.g. 私は -> as for me).
+                if (
+                    len(grp.pieces) == 2
+                    and grp.pieces[0].kind == "word"
+                    and grp.pieces[1].kind == "particle"
+                    and grp.pieces[1].slot == "topic"
+                    and grp.pieces[0].src
+                    in (
+                        "私",
+                        "わたし",
+                        "僕",
+                        "ぼく",
+                        "俺",
+                        "おれ",
+                        "あなた",
+                        "彼",
+                        "彼女",
+                    )
+                ):
+                    pron_map = {
+                        "私": "as for me",
+                        "わたし": "as for me",
+                        "僕": "as for me",
+                        "ぼく": "as for me",
+                        "俺": "as for me",
+                        "おれ": "as for me",
+                        "あなた": "as for you",
+                        "彼": "as for him",
+                        "彼女": "as for her",
+                    }
+                    grp.merged_en = pron_map[grp.pieces[0].src]
+                else:
+                    to_tr.append(grp.src)
+                    group_tr_srcs.append(gi)
+            elif len(grp.pieces) == 1:
+                p0 = grp.pieces[0]
+                ng_count = sum(1 for ri in p0.rows if rows[ri].card is not None)
+                if p0.kind == "word" and (ng_count >= 2 or not p0.en) and p0.src:
+                    to_tr.append(p0.src)
+                    group_tr_srcs.append(gi)
+                elif p0.kind in ("verb", "adj") and not p0.en and p0.src:
+                    to_tr.append(p0.src)
+                    group_tr_srcs.append(gi)
+
         for _slot_ri, variants in swap_specs:
             for _alt, var_clause in variants:
                 to_tr.append(var_clause)
 
-        tr = self._translate_batch(to_tr)
-        clause_en = (tr.get(clause) or "").strip()
+        tr = self._translate_batch(to_tr) if to_tr else {}
+        clause_en = (main_bar_en or tr.get(clause) or "").strip()
 
-        for unit in units:
-            if unit.kind == "ending":
-                unit.en, unit.cue = _compose_ending(unit, rows)
-            elif unit.kind in ("pattern", "handoff"):
-                pass
-            elif unit.kind == "gap":
-                unit.en = ""
-            else:
-                unit.en = _format_unit_en(unit, rows, tr.get(unit.src, ""))
+        for gi in group_tr_srcs:
+            grp = groups[gi]
+            raw_m = _normalize_en_case(tr.get(grp.src, ""))
+            if grp.is_merged:
+                if (
+                    raw_m
+                    and grp.slot == "topic"
+                    and not raw_m.lower().startswith("as for ")
+                ):
+                    raw_m = "as for " + raw_m.rstrip(" ,.")
+                grp.merged_en = raw_m
+            elif len(grp.pieces) == 1 and raw_m:
+                grp.pieces[0].en = raw_m
+
+        # Flag unanswered dangling slot particles (broken input).
+        for grp in groups:
+            if grp.slot is not None and grp.target is None:
+                slot_ri = _group_slot_ri(grp, rows)
+                if slot_ri is not None:
+                    p_surf = rows[slot_ri].surface
+                    for pc in reversed(grp.pieces):
+                        if pc.kind == "particle" and pc.slot is not None:
+                            pc.cue = "no verb answers " + p_surf
+                            break
 
         base_norm = _norm_en(clause_en)
         swaps = {}
@@ -2461,14 +3554,15 @@ class MyCishu(cishubase):
 
         data = {
             "rows": rows,
-            "units": units,
+            "units": pieces,
+            "groups": groups,
             "clause_en": clause_en,
             "swaps": swaps,
         }
         with self._cache_lock:
             if len(self._bridge_cache) > 32:
                 self._bridge_cache.clear()
-            self._bridge_cache[clause] = data
+            self._bridge_cache[cache_key] = data
         return data
 
     def _cards(self, clause):
@@ -2539,12 +3633,8 @@ class MyCishu(cishubase):
                     if clause in self._clause_cache or clause in self._inflight:
                         continue
                 try:
-                    cards = self._cards(clause)
-                    if cards:
-                        with self._cache_lock:
-                            still_cur = self._prefetch_gen == my_gen
-                        if still_cur:
-                            self._bridge(clause, cards)
+                    # Warm only ichi.moe cards so Sentence Breakdown and Look Up share one cache with zero wasted gtx.
+                    self._cards(clause)
                 except Exception:
                     pass
 
@@ -2553,21 +3643,35 @@ class MyCishu(cishubase):
     # ---------------- helpers ----------------
     @staticmethod
     def _clause_spans(sentence):
-        raw_pieces = []
+        # Split on sentence-ending delimiters first; keep commas intact up to 120 chars to share one ichi.moe query.
+        sent_pieces = []
         start = 0
-        for m in re.finditer(r"[、。！？!?…\n]", sentence):
+        for m in re.finditer(r"[。！？!?…\n]+", sentence):
             end = m.end()
             if sentence[start:end].strip():
-                raw_pieces.append((start, end))
+                sent_pieces.append((start, end))
             start = end
         if start < len(sentence) and sentence[start:].strip():
-            raw_pieces.append((start, len(sentence)))
+            sent_pieces.append((start, len(sentence)))
+
+        raw_pieces = []
+        for sa, sb in sent_pieces:
+            if sb - sa <= 120:
+                raw_pieces.append((sa, sb))
+                continue
+            sub_start = sa
+            for m in re.finditer(r"、", sentence[sa:sb]):
+                sub_end = sa + m.end()
+                if sentence[sub_start:sub_end].strip():
+                    raw_pieces.append((sub_start, sub_end))
+                sub_start = sub_end
+            if sub_start < sb and sentence[sub_start:sb].strip():
+                raw_pieces.append((sub_start, sb))
 
         spans = []
         i = 0
         while i < len(raw_pieces):
             a, b = raw_pieces[i]
-            # Merge short (<5 non-punct char) pieces with their successor to match sentence_breakdown._split_subclauses.
             if len(re.sub(r"[、。！？!?…\s]", "", sentence[a:b])) < 5 and i + 1 < len(
                 raw_pieces
             ):
@@ -3063,24 +4167,17 @@ class MyCishu(cishubase):
         return "".join(out)
 
     @staticmethod
-    def _unit_jp_html(unit, rows, focus_rows):
+    def _rows_jp_html(row_indices, rows, focus_rows):
         parts = []
-        prev_was_open = False
-        for ri in unit.rows:
+        for ri in row_indices:
             row = rows[ri]
             under = ri in focus_rows
             if row.card is None:
                 surf = row.surface
                 if not surf.strip():
                     continue
-                frag = _ruby_html(surf, "", underline=under)
-                if parts and not all(ch in _TRAILING_ATTACH for ch in surf.strip()):
-                    parts.append(" ")
-                parts.append(frag)
-                prev_was_open = surf[-1] in _LEADING_ATTACH
+                parts.append(_ruby_html(surf, "", underline=under))
             else:
-                if parts and not prev_was_open:
-                    parts.append(" ")
                 parts.append(
                     _ruby_html(
                         row.surface,
@@ -3088,42 +4185,61 @@ class MyCishu(cishubase):
                         underline=under,
                     )
                 )
-                prev_was_open = False
         return "".join(parts)
 
+    @classmethod
+    def _unit_jp_html(cls, unit, rows, focus_rows):
+        return cls._rows_jp_html(unit.rows, rows, focus_rows)
+
     def _render_bridge(self, word, sentence, clause, cards, lo, hi, offset=None):
-        """Render top context translation plus flat localized-unit table with quiet hover pairing."""
+        """Render top context translation plus 3-column merged-group brackets (Yokogaki) or RTL strip (Tategaki)."""
         writing = self._opt("bridge_writing", BRIDGE_WRITING)
-        data = self._bridge(clause, cards)
+        is_question = self._clause_has_question(clause, sentence)
+        main_bar_en = self._main_bar_translation(clause, sentence)
+        data = self._bridge(
+            clause, cards, is_question=is_question, main_bar_en=main_bar_en
+        )
         rows = data["rows"]
-        units = data["units"]
+        groups = data["groups"]
         swaps = data["swaps"]
 
+        # <~>
+        # Defense-in-depth inside _render_bridge: treat any non-full-clause lookup
+        # whose text differs from the clause as partial so single-card calls never
+        # fall through to dumping every group in the sentence.
+        # <~>
+        # compute is_full_clause = (lo == 0 and hi >= len(cards) - 1) first
+        # compute is_partial = (not is_full_clause) and _strip_punct(word) != _strip_punct(clause)
         is_partial = lo != hi and _strip_punct(word) != _strip_punct(clause)
-        clause_en = self._main_bar_translation(clause, sentence) or data["clause_en"]
+        is_full_clause = lo == 0 and hi >= len(cards) - 1
+        clause_en = main_bar_en or data["clause_en"]
         sel_en = self._translate([word]).get(word, "").strip() if is_partial else ""
         self._remember_tts(
             word, sentence, word if is_partial else clause, offset=offset
         )
 
-        focus_rows = {
-            ri
-            for ri, r in enumerate(rows)
-            if r.card_idx is not None and lo <= r.card_idx <= hi
-        }
-        if is_partial:
-            visible_units = [
-                (ui, u)
-                for ui, u in enumerate(units)
-                if any(ri in focus_rows for ri in u.rows)
-            ]
-            if not visible_units:
-                visible_units = list(enumerate(units))
+        # Suppress wall-of-underlines when inspecting an entire clause; underline only focused sub-tokens.
+        if is_full_clause:
+            focus_rows = set()
         else:
-            visible_units = list(enumerate(units))
+            focus_rows = {
+                ri
+                for ri, r in enumerate(rows)
+                if r.card_idx is not None and lo <= r.card_idx <= hi
+            }
+        if is_partial:
+            visible_groups = [
+                (gi, g)
+                for gi, g in enumerate(groups)
+                if any(ri in focus_rows for ri in g.rows)
+            ]
+            if not visible_groups:
+                visible_groups = list(enumerate(groups))
+        else:
+            visible_groups = list(enumerate(groups))
 
         has_any_en = bool(sel_en if is_partial else clause_en) or any(
-            u.en for _, u in visible_units
+            g.merged_en or any(p.en for p in g.pieces) for _, g in visible_groups
         )
         if not has_any_en:
             if lo != hi:
@@ -3139,8 +4255,34 @@ class MyCishu(cishubase):
         out.append(
             '<div class="{cls}" data-base-writing="{w}">'
             "<style>"
-            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;line-height:1.35;display:inline-block;}}"
-            ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:3px;}}"
+            ".bc-list{{margin-top:6px;}}"
+            ".bc-row{{display:flex;align-items:stretch;gap:10px;padding:5px 4px;border-bottom:1px solid rgba(128,128,128,.12);}}"
+            ".bc-row:last-child{{border-bottom:none;}}"
+            ".bc-tate-head{{display:none;}}"
+            ".bc-pieces{{display:table;border-collapse:collapse;flex:0 1 auto;}}"
+            ".bc-piece{{display:table-row;}}"
+            ".bc-p-jp{{display:table-cell;white-space:nowrap;vertical-align:top;padding:2px 12px 2px 0;}}"
+            ".bc-p-en{{display:table-cell;vertical-align:top;padding:2px 0;word-wrap:break-word;}}"
+            ".bc-piece-prt .bc-p-jp{{padding-left:8px;opacity:.82;font-size:.94em;}}"
+            ".bc-piece-prt .bc-p-en{{opacity:.74;font-style:italic;font-size:.92em;}}"
+            ".bc-merge{{display:flex;align-items:center;gap:6px;margin-left:4px;flex:1 1 130px;min-width:105px;}}"
+            ".bc-bracket{{width:7px;align-self:stretch;margin:3px 0;border-right:1.5px solid rgba(128,128,128,.38);border-top:1.5px solid rgba(128,128,128,.3);border-bottom:1.5px solid rgba(128,128,128,.3);border-radius:0 4px 4px 0;flex-shrink:0;}}"
+            ".bc-arrow{{opacity:.55;flex-shrink:0;font-size:.92em;}}"
+            ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;}}"
+            ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:4px;}}"
+            ".bc-tategaki .bc-list{{display:flex;flex-direction:row-reverse;flex-wrap:nowrap;overflow-x:auto;gap:10px;align-items:stretch;margin-top:8px;padding:4px 2px 8px;}}"
+            ".bc-tategaki .bc-row{{display:flex;flex-direction:column;align-items:center;flex:0 0 auto;min-width:94px;max-width:176px;padding:7px 8px;border:1px solid rgba(128,128,128,.22);border-radius:6px;gap:6px;}}"
+            ".bc-tategaki .bc-tate-head{{display:flex;justify-content:center;align-items:flex-start;min-height:4.2em;max-height:11em;width:100%;padding:2px 0 6px;border-bottom:1px solid rgba(128,128,128,.14);}}"
+            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;line-height:1.45;max-height:10.5em;display:inline-block;}}"
+            ".bc-tategaki .bc-pieces{{display:flex;flex-direction:column;gap:2px;width:100%;font-size:.82em;}}"
+            ".bc-tategaki .bc-piece{{display:block;line-height:1.3;}}"
+            ".bc-tategaki .bc-p-jp{{display:inline;padding:0 4px 0 0;font-weight:600;}}"
+            ".bc-tategaki .bc-p-en{{display:inline;padding:0;}}"
+            ".bc-tategaki .bc-grp-single .bc-p-jp{{display:none;}}"
+            ".bc-tategaki .bc-merge{{display:block;width:100%;margin:2px 0 0;padding-top:5px;border-top:1px solid rgba(128,128,128,.14);text-align:center;flex:0 0 auto;min-width:0;}}"
+            ".bc-tategaki .bc-bracket{{display:none;}}"
+            ".bc-tategaki .bc-arrow{{display:inline;margin-right:3px;}}"
+            ".bc-tategaki .bc-merged-en{{display:inline;font-size:.88em;}}"
             "</style>".format(cls=root_cls, w=html.escape(writing, quote=True))
         )
 
@@ -3180,45 +4322,69 @@ class MyCishu(cishubase):
                 )
             )
 
-        out.append(
-            '<table style="width:100%;border-collapse:collapse;margin-top:6px;">'
-        )
-        for ui, unit in visible_units:
-            target_attr = str(unit.target) if unit.target is not None else ""
-            jp_html = self._unit_jp_html(unit, rows, focus_rows)
-            en_parts = []
-            if unit.en:
-                en_parts.append(html.escape(unit.en))
-            if unit.badge_card is not None:
-                en_parts.append(_verb_badge_html(_card_word_class(unit.badge_card)))
-                en_parts.append(_conj_button_html(unit.badge_card))
-            if unit.cue:
-                en_parts.append(
-                    ' <span style="font-size:.86em;opacity:.68;">({})</span>'.format(
-                        html.escape(unit.cue)
+        out.append('<div class="bc-list">')
+        for gi, grp in visible_groups:
+            target_attr = str(grp.target) if grp.target is not None else ""
+            grp_cls = (
+                "bc-row bc-grp-merged" if grp.is_merged else "bc-row bc-grp-single"
+            )
+            tate_jp = self._rows_jp_html(grp.rows, rows, focus_rows)
+
+            piece_htmls = []
+            for p in grp.pieces:
+                p_cls = "bc-piece bc-piece-prt" if p.kind == "particle" else "bc-piece"
+                p_jp = self._unit_jp_html(p, rows, focus_rows)
+                en_parts = []
+                if p.en:
+                    en_parts.append(html.escape(p.en))
+                if p.badge_card is not None:
+                    en_parts.append(_verb_badge_html(_card_word_class(p.badge_card)))
+                    en_parts.append(_conj_button_html(p.badge_card))
+                if p.cue:
+                    en_parts.append(
+                        ' <span style="font-size:.86em;opacity:.68;">({})</span>'.format(
+                            html.escape(p.cue)
+                        )
+                    )
+                piece_htmls.append(
+                    '<div class="{cls}"><span class="bc-p-jp">{jp}</span>'
+                    '<span class="bc-p-en">{en}</span></div>'.format(
+                        cls=p_cls, jp=p_jp, en="".join(en_parts)
                     )
                 )
+
+            merge_html = ""
+            if grp.is_merged and grp.merged_en:
+                merge_html = (
+                    '<div class="bc-merge">'
+                    '<div class="bc-bracket"></div>'
+                    '<div class="bc-arrow">→</div>'
+                    '<div class="bc-merged-en">{en}</div>'
+                    "</div>".format(en=html.escape(grp.merged_en))
+                )
+
             out.append(
-                '<tr class="bc-row" data-u="{ui}" data-target="{tgt}">'
-                '<td style="white-space:nowrap;vertical-align:top;padding:3px 12px 3px 0;">'
-                '<span class="bc-jp-tok">{jp}</span></td>'
-                '<td style="width:100%;vertical-align:top;padding:3px 0;word-wrap:break-word;">'
-                "{en}</td></tr>".format(
-                    ui=ui,
+                '<div class="{cls}" data-u="{gi}" data-target="{tgt}">'
+                '<div class="bc-tate-head"><span class="bc-jp-tok">{tjp}</span></div>'
+                '<div class="bc-pieces">{pcs}</div>'
+                "{mrg}</div>".format(
+                    cls=grp_cls,
+                    gi=gi,
                     tgt=target_attr,
-                    jp=jp_html,
-                    en="".join(en_parts),
+                    tjp=tate_jp,
+                    pcs="".join(piece_htmls),
+                    mrg=merge_html,
                 )
             )
-        out.append("</table>")
+        out.append("</div>")
 
-        waiting_units = [
-            u for _, u in visible_units if u.slot is not None and u.target is None
+        waiting_groups = [
+            g for _, g in visible_groups if g.slot is not None and g.target is None
         ]
-        if waiting_units:
+        if waiting_groups:
             out.append('<div style="margin-top:6px;font-size:.9em;">')
-            for wunit in waiting_units:
-                slot_ri = _unit_slot_ri(wunit, rows)
+            for wgrp in waiting_groups:
+                slot_ri = _group_slot_ri(wgrp, rows)
                 if slot_ri is None:
                     continue
                 p = rows[slot_ri].surface
@@ -3305,6 +4471,12 @@ class MyCishu(cishubase):
         lo, hi = hit
         n = len(cards)
 
+        # <~>
+        # Restricts full bridging-card rendering to multi-token or full-clause spans
+        # (lo != hi) so single-token clicks from Sentence Breakdown or main bar into
+        # Look Up Word reach _render_particle / _render_word with tight local context.
+        # <~>
+        # guard bridging dispatch with lo != hi alongside sentence, len(cards) > 1, and not _BATCH.on
         if sentence and len(cards) > 1 and not getattr(_BATCH, "on", False):
             return self._render_bridge(
                 word, sentence, clause, cards, lo, hi, offset=offset
