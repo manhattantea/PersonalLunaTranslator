@@ -15,7 +15,7 @@ Map:
 
 Active:
 - 3-column merged-group layout in Yokogaki: left shows atomic pieces (`ichi.moe`/`jpdb` senses — zero `gtx` on pieces) with particles (`は`, `が`, `を`, `に`, `で`, `から`, `って`, `の`) on their own subtle indented sub-row displaying context-aware plain-English roles; right draws a hairline CSS bracket `]` + `→` merging 2+ linked pieces into one natural combined phrase translation (`gtx` batched on complete phrases only); standalone endings/handoffs/interjections render cleanly without a redundant bracket.
-- Tategaki renders as a horizontal right-to-left card strip (`flex-direction: row-reverse; overflow-x: auto`): one group per card with vertical `.bc-jp-tok` on top, compact piece/particle lines in the middle, and `→` combined meaning below.
+- Tategaki keeps the horizontal 3-column row layout (glosses in middle, hairline `]` bracket + `→` combined translation on right) and switches only the leftmost Japanese column (`.bc-tate-head` / `.bc-jp-tok`) to compact `vertical-rl` wrapping (`max-height: 7.5em`), hiding duplicate `.bc-p-jp` text.
 - Single full-sentence `ichi.moe` cache (`<= 120` chars kept intact without comma splits) shared across `Sentence Breakdown`, `Look Up Sentence`, and lean `prefetch`; `jpdb.py` passively caches search results with bounded empty-gloss fallback.
 - Top `context → translation` reuses main bar (`gobject.base.currenttext` / `currenttranslate_1` / `history`) for full sentence/clause matches; partial ranged selections translate their own span; full-sentence lookups suppress `<u>` underline spam.
 - Single-token lookups (`lo == hi` in `MyCishu.search`, e.g., clicking a vertical token card in `Sentence Breakdown` into `Look Up Word`) bypass `_render_bridge` and route to `_render_particle` / `_render_word` with tight local `_window` context; only multi-token/full-clause spans (`lo != hi`) render bridging cards, and half-cut multi-card partial selections snap to the card-aligned span from `clause` for header ruby, selection `gtx`, and TTS.
@@ -24,7 +24,8 @@ Active:
 Ruled Out:
 - Per-token cumulative prefix re-translation (`cascade` diffs repeating the full sentence) — floods long sentences [USER][OBSERVED]; re-open only if opt-in trace mode is requested.
 - Verbose inline conjugation essays (`_form_html`), badges on patterns/idioms/na-adjectives, canned textbook paragraphs, abstract grammar-tag badges (`mood`, `framing`), `#N` pointers, and ASCII arrow art [USER].
-- Vertical `.bc-jp-tok` stacked inside a 2-column horizontal table — tall narrow poles with huge whitespace [USER][OBSERVED].
+- RTL horizontal card strip with translation at the bottom in Tategaki mode — feels janky and breaks scannability [USER]; re-open only if full-page vertical reading mode is requested.
+- Vertical `.bc-jp-tok` stacked per-piece inside a 2-column horizontal table without height cap — tall narrow poles with huge whitespace [USER][OBSERVED]; mitigated by capping group-level `.bc-jp-tok` height in the leftmost column.
 - Splitting sentences <= 120 chars on `、` before querying `ichi.moe` or eager background `gtx` in `prefetch` [USER][OBSERVED].
 - Isolated rule-based re-conjugation or bare-fragment `gtx` without governing head context (produces `"not unable"`, `"thrust into"`, `"what is Tachibana Sherry?"`, `"to your parents"`, `"in the mood"`) [OBSERVED].
 - Naming the writing-mode toggle "Vertical / Horizontal" — use "Tategaki / Yokogaki" [USER].

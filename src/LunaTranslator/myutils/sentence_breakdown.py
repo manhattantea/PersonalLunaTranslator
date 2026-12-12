@@ -936,33 +936,28 @@ def build_ichimoe_token_cards(
             vcls = verb_class_fn(c) if callable(verb_class_fn) else ""
             ckind = kind_fn(c) if callable(kind_fn) else None
 
-            verb_class = ""
-            if is_prt:
-                pos_kind, pos_label = "particle", "Particle"
-            elif vcls:
-                pos_kind, pos_label, verb_class = "verb", vcls, vcls
-            elif tags & {"adj-i", "adj-ix"}:
-                pos_kind, pos_label, verb_class = "adj", "i-adj", "i-adj"
-            elif "adj-na" in tags:
-                pos_kind, pos_label = "adj", "na-adj"
-            elif ckind == "adv":
-                pos_kind, pos_label = "adv", "Adv"
-            elif ckind in ("noun", "num"):
-                pos_kind, pos_label = "noun", "Noun"
-            else:
-                pos_kind, pos_label = "other", ""
+            # <~>
+            # Broadens gloss extraction across all compound parts, same-reading ichi.moe
+            # alternatives, and passive jpdb cache before giving up, and avoids slapping a
+            # misleading "Noun" pill onto completely unrecognized fragments (typos/names).
+            # <~>
+            # collect senses: start with c.get("senses")
+            # if empty, scan every part in c.get("parts") for the first non-empty part senses
+            # if still empty, scan c.get("alts") for an alt with matching hiragana reading (or any alt) that has senses
+            # build gloss_parts from up to 2 non-empty trimmed gloss strings in senses, joined by "; "
+            # if gloss is still empty, check passive jpdb.get_cached_entry (zero network I/O) on proto or surface
+            # if cached entry has glosses, join up to 2 glosses with "; "
+            # cap gloss length at 110 characters (truncate to 107 + "...")
 
-            senses = c.get("senses") or (
-                c["parts"][0].get("senses", []) if c.get("parts") else []
-            )
-            gloss_parts = [
-                (s.get("gloss") or "").strip()
-                for s in senses[:2]
-                if (s.get("gloss") or "").strip()
-            ]
-            gloss = "; ".join(gloss_parts)
-            if len(gloss) > 110:
-                gloss = gloss[:107].rstrip() + "..."
+            # determine POS pill:
+            # if is_prt -> ("particle", "Particle")
+            # else if vcls -> ("verb", vcls) and verb_class = vcls
+            # else if tags intersects {"adj-i", "adj-ix"} -> ("adj", "i-adj") and verb_class = "i-adj"
+            # else if "adj-na" in tags -> ("adj", "na-adj")
+            # else if ckind == "adv" -> ("adv", "Adv")
+            # else if ckind in ("noun", "num") and (senses or gloss or c.get("conj") or c.get("parts"))
+            # -> ("noun", "Noun")
+            # else -> ("other", "") so unknown/glossless fragments (e.g. 探偵い, あてぃ, 渡) omit the bogus Noun pill
 
             surf_reading = (c.get("reading") or "").strip()
             if verb_class and callable(conj_lemma_reading_fn):

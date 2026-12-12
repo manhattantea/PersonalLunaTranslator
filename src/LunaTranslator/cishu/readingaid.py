@@ -2546,38 +2546,36 @@ def _parse_entry(dd):
 
     conjs = dd.first("div", "conjugations", direct=True)
     if conjs:
-        inner_conj = []
-        for cj in conjs.elems("div", "conjugation"):
-            props = []
-            for pr in cj.elems("div", "conj-prop"):
-                ctype = (
-                    _clean(pr.first("span", "conj-type").text())
-                    if pr.first("span", "conj-type")
-                    else ""
-                )
-                props.append(
-                    (
-                        ctype,
-                        pr.first("span", "conj-negative") is not None,
-                        pr.first("span", "conj-formal") is not None,
-                    )
-                )
-            if props:
-                e["conj"].append(props)
-            g = cj.first("div", "conj-gloss", direct=True)
-            dl = g.first("dl", direct=True) if g else None
-            if dl:
-                bdt, bdd = dl.first("dt", direct=True), dl.first("dd", direct=True)
-                if bdt and not e["base"]:
-                    e["base"] = _clean(bdt.text())
-                if bdd:
-                    inner = _parse_entry(bdd)
-                    if not e["senses"]:
-                        e["senses"] = inner["senses"]
-                    if inner["conj"] and not inner_conj:
-                        inner_conj = inner["conj"]
-                        e["base"] = inner["base"] or e["base"]
-        e["conj"] = inner_conj + e["conj"]
+        # <~>
+        # Parses single-step and multi-step ("via") ichi.moe conjugation chains so
+        # double-conjugated verbs like 傷つけられた recover their base lemma, full
+        # conjugation chain, verb class, and dictionary senses instead of falling
+        # through with an empty gloss. Feeds both Sentence Breakdown and Reading Aid.
+        # <~>
+        # initialize inner_conj list before iterating over direct div.conjugation children of conjs
+        # for each cj in conjs.elems("div", "conjugation")
+        # collect outer props from cj.elems("div", "conj-prop"): (conj-type text, has conj-negative, has conj-formal)
+        # if props is non-empty, append props to e["conj"]
+
+        # check for nested conjugation chain inside div.conj-via (e.g. 傷つけられた -> via 傷つけられる -> 傷つける)
+        # look up via_div = cj.first("div", "conj-via", direct=True)
+        # if via_div exists
+        # parse via_div for nested div.conjugation / div.conj-prop steps and any inner dl (dt/dd)
+        # recursively call _parse_entry on each inner dd to collect inner_conj, base, senses, and parts
+        # prepend inner conjugation steps before the outer props so chain reads inner-to-outer (e.g. Passive -> Past)
+
+        # locate conj-gloss container: try cj.first("div", "conj-gloss", direct=True), falling back to non-direct cj.first("div", "conj-gloss")
+        # if conj-gloss contains a dl (direct=True)
+        # iterate dt/dd pairs inside dl (handling multi-alternative dls where the first dd may lack senses)
+        # for each (bdt, bdd) pair
+        # if bdt exists and e["base"] is empty, set e["base"] to cleaned bdt text
+        # parse inner = _parse_entry(bdd)
+        # if e["senses"] is empty and inner["senses"] is non-empty, copy inner["senses"] into e["senses"]
+        # if e["parts"] is empty and inner["parts"] is non-empty, copy inner["parts"] into e["parts"]
+        # if inner["conj"] is non-empty and inner_conj is empty
+        # set inner_conj to inner["conj"] and update e["base"] from inner["base"] if present
+        # stop scanning sibling dt/dd pairs once e["senses"] is populated
+        # set e["conj"] to inner_conj + e["conj"]
 
         # When a primary standalone noun entry (e.g. 向こう [n]) also carries a secondary
         # Volitional homograph (向く -> 向こう), keep the noun reading and drop the Volitional noise.
@@ -4274,19 +4272,26 @@ class MyCishu(cishubase):
             ".bc-arrow{{opacity:.55;flex-shrink:0;font-size:.92em;}}"
             ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;}}"
             ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:4px;}}"
-            ".bc-tategaki .bc-list{{display:flex;flex-direction:row-reverse;flex-wrap:nowrap;overflow-x:auto;gap:10px;align-items:stretch;margin-top:8px;padding:4px 2px 8px;}}"
-            ".bc-tategaki .bc-row{{display:flex;flex-direction:column;align-items:center;flex:0 0 auto;min-width:94px;max-width:176px;padding:7px 8px;border:1px solid rgba(128,128,128,.22);border-radius:6px;gap:6px;}}"
-            ".bc-tategaki .bc-tate-head{{display:flex;justify-content:center;align-items:flex-start;min-height:4.2em;max-height:11em;width:100%;padding:2px 0 6px;border-bottom:1px solid rgba(128,128,128,.14);}}"
-            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;line-height:1.45;max-height:10.5em;display:inline-block;}}"
-            ".bc-tategaki .bc-pieces{{display:flex;flex-direction:column;gap:2px;width:100%;font-size:.82em;}}"
-            ".bc-tategaki .bc-piece{{display:block;line-height:1.3;}}"
-            ".bc-tategaki .bc-p-jp{{display:inline;padding:0 4px 0 0;font-weight:600;}}"
-            ".bc-tategaki .bc-p-en{{display:inline;padding:0;}}"
-            ".bc-tategaki .bc-grp-single .bc-p-jp{{display:none;}}"
-            ".bc-tategaki .bc-merge{{display:block;width:100%;margin:2px 0 0;padding-top:5px;border-top:1px solid rgba(128,128,128,.14);text-align:center;flex:0 0 auto;min-width:0;}}"
-            ".bc-tategaki .bc-bracket{{display:none;}}"
-            ".bc-tategaki .bc-arrow{{display:inline;margin-right:3px;}}"
-            ".bc-tategaki .bc-merged-en{{display:inline;font-size:.88em;}}"
+            # <~>
+            # Keeps the exact horizontal 3-column row layout in Tategaki mode (glosses in
+            # the middle, hairline ] bracket and bold -> translation on the right) and only
+            # switches the leftmost Japanese column to compact vertical-rl tategaki.
+            # Replaces the previous RTL card strip that pushed translations to the bottom.
+            # <~>
+            # keep .bc-tategaki .bc-list as a normal top-to-bottom vertical stack (no row-reverse or horizontal scroll)
+            # keep .bc-tategaki .bc-row as a horizontal flex row (align-items: stretch; gap: 10px; padding: 6px 4px)
+            # reveal .bc-tategaki .bc-tate-head on the far-left of each row:
+            # display: flex; align-items: flex-start; justify-content: flex-end; flex: 0 0 auto
+            # reserve min-width: 3.4em and padding-right: 8px with a subtle hairline right divider (rgba(128,128,128,.16))
+            # style .bc-tategaki .bc-jp-tok for compact vertical reading:
+            # writing-mode: vertical-rl; text-orientation: upright; display: inline-block
+            # set line-height: 1.65 so ruby furigana on adjacent wrapped vertical columns never collides
+            # cap max-height: 7.5em so longer phrases wrap cleanly into 2-3 compact vertical columns matching the gloss height
+            # style .bc-tategaki .bc-pieces as a middle vertical flex column (flex-direction: column; justify-content: center; gap: 3px; flex: 0 1 auto)
+            # hide .bc-tategaki .bc-p-jp (display: none) so Japanese is shown only once in the leftmost vertical column
+            # render .bc-tategaki .bc-piece as a compact block line and .bc-tategaki .bc-p-en as inline text
+            # preserve .bc-tategaki .bc-piece-prt subtle 8px left indent, .74 opacity, and italic particle role styling
+            # keep .bc-tategaki .bc-merge, .bc-bracket, .bc-arrow, and .bc-merged-en identical to Yokogaki on the right
             "</style>".format(cls=root_cls, w=html.escape(writing, quote=True))
         )
 
