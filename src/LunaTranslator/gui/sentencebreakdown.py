@@ -859,11 +859,6 @@ class SentenceBreakdownWindow(closeashidewindow):
                 else ""
             )
 
-            # <~>
-            # Omits the confusing em-dash placeholder when a token card finishes loading
-            # with no dictionary gloss (e.g. name pieces or OCR typos), keeping the card
-            # clean instead of showing a blank-looking horizontal line.
-            # <~>
             if tc.gloss:
                 gloss_html = '<div class="sb-tcard-gloss">{}</div>'.format(
                     html.escape(tc.gloss)
@@ -871,7 +866,6 @@ class SentenceBreakdownWindow(closeashidewindow):
             elif tc.loading:
                 gloss_html = '<div class="sb-muted">Loading...</div>'
             else:
-                # render empty string instead of '<div class="sb-muted">&mdash;</div>' when no gloss exists
                 gloss_html = ""
 
             form_html = (
