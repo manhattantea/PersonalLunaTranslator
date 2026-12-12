@@ -8,6 +8,7 @@ import re
 import threading
 from traceback import print_exc
 from typing import Callable, List, Optional, Tuple
+import unicodedata
 import gobject
 from cishu import jpdb as jpdb_cishu
 from cishu.selfbuild import Cishu as SelfbuildCishu
@@ -877,6 +878,12 @@ def _sync_sentence_tokens_with_cards(
     return updated
 
 
+def _is_symbol_or_punct_only(text: str) -> bool:
+    return bool(text) and all(
+        unicodedata.category(ch)[0] in ("P", "S", "Z", "C") for ch in text
+    )
+
+
 def build_ichimoe_token_cards(
     subclauses: List[str],
     cishu_internal,
@@ -925,7 +932,7 @@ def build_ichimoe_token_cards(
         merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
         for c in merged_cards:
             surface = (c.get("surface") or "").strip()
-            if not surface:
+            if not surface or _is_symbol_or_punct_only(surface):
                 continue
 
             is_prt = (
@@ -966,13 +973,15 @@ def build_ichimoe_token_cards(
                         break
             if not senses:
                 alts = c.get("alts") or ()
-                target_rd = castkata2hira(surf_reading)
+                target_rd = surf_reading.translate(castkata2hira)
                 if target_rd:
                     for alt in alts:
                         a_senses = alt.get("senses") or ()
                         if (
                             a_senses
-                            and castkata2hira((alt.get("reading") or "").strip())
+                            and (alt.get("reading") or "")
+                            .strip()
+                            .translate(castkata2hira)
                             == target_rd
                         ):
                             senses = list(a_senses)
