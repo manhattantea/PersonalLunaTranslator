@@ -3059,7 +3059,7 @@ _FONT_CTL = (
     ".ra-fctl-reset:hover{background:rgba(128,128,128,.18);}"
     "</style>"
     '<div class="ra-fctl-bar">'
-    '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareTogglePop(this)" title="Font size settings">Aa</a>'
+    '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareTogglePop(this)" title="Font size settings">&#9881;</a>'
     '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareAdj(-1)" title="Smaller font">A-</a>'
     '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareAdj(1)" title="Larger font">A+</a>'
     "</div>"
