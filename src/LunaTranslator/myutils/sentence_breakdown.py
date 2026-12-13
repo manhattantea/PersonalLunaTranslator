@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, field, replace
+import html
 import inspect
 import os
 import re
@@ -14,7 +15,7 @@ from cishu import jpdb as jpdb_cishu
 from cishu.selfbuild import Cishu as SelfbuildCishu
 from myutils.config import globalconfig
 from myutils import jp_conjugator
-from myutils.mecab import _base as MecabBase, castkata2hira
+from myutils.mecab import _base as MecabBase, casthira2kata, castkata2hira
 from sometypes import WordSegResult
 
 
@@ -269,38 +270,68 @@ def _contains_kanji(text: str) -> bool:
     return False
 
 
-# <~>
-# Formats kanji-run-only furigana HTML for a single token so okurigana never sits under
-# ruby tags (e.g. 持っ -> <ruby>持<rt>も</rt></ruby>っ instead of <ruby>持っ<rt>もっ</rt></ruby>),
-# matching readingaid._ruby_html across the sentence header and token cards.
-# <~>
 def _token_kanji_ruby_html(word: str, reading: str) -> str:
-    # strip reading; if empty, equals word, or word has no kanji, return html-escaped word
-    # split word into alternating [run_text, is_kanji] runs using _contains_kanji
-    # count kanji runs; if <= 8:
-    # build regex pattern where kanji runs match "(.+?)" and non-kanji runs match literal hiragana-normalized run_text
-    # run fullmatch against hiragana-normalized reading
-    # if matched:
-    # emit <ruby>escaped_kanji<rt>escaped_reading_slice</rt></ruby> for kanji runs and escaped_text for kana runs
-    # return joined HTML
-    # fallback: return <ruby>escaped_word<rt>escaped_reading</rt></ruby>
-    pass
+    reading = (reading or "").strip()
+    if not word or not reading or reading == word or not _contains_kanji(word):
+        return html.escape(word or "")
+
+    runs: List[list] = []
+    for ch in word:
+        is_k = _contains_kanji(ch)
+        if runs and runs[-1][1] == is_k:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, is_k])
+
+    kanji_runs = sum(1 for _, is_k in runs if is_k)
+    match = None
+    if kanji_runs <= 8:
+        pattern = "".join(
+            "(.+?)" if is_k else re.escape(txt.translate(castkata2hira))
+            for txt, is_k in runs
+        )
+        match = re.fullmatch(pattern, reading.translate(castkata2hira))
+
+    if match:
+        parts: List[str] = []
+        group_idx = 1
+        for run_text, run_is_kanji in runs:
+            if run_is_kanji:
+                start, end = match.span(group_idx)
+                group_idx += 1
+                parts.append(
+                    "<ruby>{}<rt>{}</rt></ruby>".format(
+                        html.escape(run_text), html.escape(reading[start:end])
+                    )
+                )
+            else:
+                parts.append(html.escape(run_text))
+        return "".join(parts)
+
+    return "<ruby>{}<rt>{}</rt></ruby>".format(html.escape(word), html.escape(reading))
 
 
 def make_ruby_html(tokens: List[WordSegResult]) -> str:
     if not tokens:
         return ""
-    kana_only_mode = globalconfig.get("hira_vis_type", 0) in (0, 1)
-    # <~>
-    # Uses kanji-run-only ruby alignment in hiragana/katakana modes so sentence-header
-    # furigana matches token-card and Ichimoe Sentence Context furigana without okurigana drift.
-    # Falls back to MecabBase.makerubyhtml for romaji mode (hira_vis_type == 2).
-    # <~>
-    # if kana_only_mode:
-    # convert each token's kana via castkata2hira (mode 0) or casthira2kata (mode 1)
-    # for tokens with kanji and non-empty visible kana, render via _token_kanji_ruby_html(word, target_kana)
-    # for kana-only / hidden-kana tokens, emit html-escaped token word
-    # return joined HTML (or "" if no token produced ruby)
+    hira_vis_type = globalconfig.get("hira_vis_type", 0)
+    kana_only_mode = hira_vis_type in (0, 1)
+    if kana_only_mode:
+        trans_table = castkata2hira if hira_vis_type == 0 else casthira2kata
+        parts: List[str] = []
+        has_ruby = False
+        for t in tokens:
+            word = t.word or ""
+            raw_kana = (t.kana or "").strip()
+            if not t.hidekana and raw_kana and _contains_kanji(word):
+                target_kana = raw_kana.translate(trans_table)
+                rendered = _token_kanji_ruby_html(word, target_kana)
+                if "<ruby>" in rendered:
+                    has_ruby = True
+                parts.append(rendered)
+            else:
+                parts.append(html.escape(word))
+        return "".join(parts) if has_ruby else ""
     # Clone because MecabBase.parseastarget mutates .kana and .hidekana in place
     cloned = [
         WordSegResult(
@@ -503,24 +534,29 @@ def _align_tokens_to_spans(
     return aligned
 
 
-# <~>
-# Fetches ichi.moe cards for a subclause under _CISHU_LOCK and reconciles them against
-# UniDic-MeCab tokens (homograph readings + proper-noun/honorific split repair). Shared
-# by both vertical token cards and classic phrase blocks so both modes see identical cards.
-# <~>
 def _fetch_reconciled_cards(
     sub_text: str,
     cishu_internal,
     sub_toks: List[WordSegResult],
 ) -> list:
-    # guard: if cishu_internal lacks _cards, return []
-    # fetch cards = cishu_internal._cards(sub_text) inside _CISHU_LOCK (catch Exception -> print_exc, return [])
-    # if cards is empty, return []
-    # resolve _reconcile_cards_with_mecab from cishu_internal's module
-    # if callable and sub_toks is non-empty:
-    # call reconcile_fn(sub_text, cards, mecab_tokens=sub_toks) inside try/except (log on error, keep raw cards)
-    # return cards
-    return []
+    if not hasattr(cishu_internal, "_cards"):
+        return []
+    try:
+        with _CISHU_LOCK:
+            cards = cishu_internal._cards(sub_text)
+    except Exception:
+        print_exc()
+        return []
+    if not cards:
+        return []
+    mod = inspect.getmodule(type(cishu_internal))
+    reconcile_fn = getattr(mod, "_reconcile_cards_with_mecab", None)
+    if callable(reconcile_fn) and sub_toks:
+        try:
+            cards = reconcile_fn(sub_text, cards, mecab_tokens=sub_toks) or cards
+        except Exception:
+            print_exc()
+    return cards
 
 
 def chunk_with_cishu_windows(
@@ -532,14 +568,11 @@ def chunk_with_cishu_windows(
     if not hasattr(cishu_internal, "_cards") or not hasattr(cishu_internal, "_window"):
         return chunk_with_mecab(sentence, mecab_tokens)
 
-    # <~>
-    # Reuses pre-fetched reconciled cards when supplied by analyze_hooked_text (or fetches via
-    # _fetch_reconciled_cards) so classic phrase blocks benefit from MeCab homograph and
-    # character-name reconciliation instead of using raw un-reconciled ichi.moe cards.
-    # <~>
-    # if reconciled_cards is not None: use reconciled_cards directly
-    # else: fetch cards via _fetch_reconciled_cards(sentence, cishu_internal, mecab_tokens)
-    cards = reconciled_cards if reconciled_cards is not None else []
+    cards = (
+        reconciled_cards
+        if reconciled_cards is not None
+        else _fetch_reconciled_cards(sentence, cishu_internal, mecab_tokens)
+    )
 
     if not cards:
         return chunk_with_mecab(sentence, mecab_tokens)
@@ -872,15 +905,6 @@ def _sync_sentence_tokens_with_cards(
     if not sentence or not tokens or not token_cards:
         return tokens
 
-    # <~>
-    # Accepts both TokenCard objects (vertical mode) and reconciled ichi.moe card dicts
-    # (classic mode) by reading surface + reading uniformly so both modes share one
-    # contextual reading synchronization pass across sentence headers and phrase blocks.
-    # <~>
-    # helper: for each item in token_cards:
-    # if isinstance(item, dict): surf = item.get("surface") or "", sr = (item.get("reading") or "").strip()
-    # else: surf = item.surface or "", sr = (item.surface_reading or "").strip()
-
     tok_spans: List[Optional[Tuple[int, int]]] = []
     pos = 0
     for tok in tokens:
@@ -897,37 +921,72 @@ def _sync_sentence_tokens_with_cards(
             tok_spans.append(None)
 
     card_readings: dict[Tuple[int, int], str] = {}
+    card_spans: List[Tuple[int, int, str]] = []
     cpos = 0
-    for tc in token_cards:
-        surf = tc.surface or ""
+    for item in token_cards:
+        if isinstance(item, dict):
+            surf = item.get("surface") or ""
+            sr = (item.get("reading") or "").strip()
+        else:
+            surf = item.surface or ""
+            sr = (item.surface_reading or "").strip()
         if not surf:
             continue
         idx = sentence.find(surf, cpos)
         if idx >= 0:
             end = idx + len(surf)
             cpos = end
-            sr = (tc.surface_reading or "").strip()
             if sr:
                 card_readings[(idx, end)] = sr
+                card_spans.append((idx, end, sr))
 
     if not card_readings:
         return tokens
 
-    # <~>
-    # Extends reading synchronization beyond exact 1-to-1 spans to also align conjugated
-    # or compound ichi.moe TokenCards that cover multiple MeCab tokens (e.g. 持っ + て + い + ます).
-    # When a card span covers exactly one kanji-bearing MeCab token plus surrounding pure-kana tokens,
-    # strips the known kana prefix and suffix from the card's surface_reading to derive the kanji token's reading.
-    # <~>
-    # build card_spans list of (c_start, c_end, surface_reading) in forward order
-    # for each (c_start, c_end, card_rd) in card_spans:
-    # skip if (c_start, c_end) already matches a single token span directly
-    # collect all (t_idx, tok, span) overlapping (c_start, c_end)
-    # verify exact coverage: first span starts at c_start, last span ends at c_end, contiguous total length == c_end - c_start
-    # find kanji-bearing tokens in this group; proceed only when exactly 1 token contains kanji
-    # concatenate hiragana-normalized prefix from tokens before it and suffix from tokens after it
-    # verify hiragana-normalized card_rd starts with prefix and ends with suffix with non-empty middle slice
-    # slice card_rd[len(prefix) : len(card_rd) - len(suffix)] and store it in card_readings[kanji_tok_span]
+    # Also align compound/conjugated cards spanning multiple MeCab tokens when exactly one token has kanji
+    tok_span_set = {sp for sp in tok_spans if sp is not None}
+    indexed_toks = [
+        (t_idx, tok, sp)
+        for t_idx, (tok, sp) in enumerate(zip(tokens, tok_spans))
+        if sp is not None
+    ]
+    for c_start, c_end, card_rd in card_spans:
+        if (c_start, c_end) in tok_span_set:
+            continue
+        matched = [
+            (t_idx, tok, sp)
+            for t_idx, tok, sp in indexed_toks
+            if sp[0] < c_end and sp[1] > c_start
+        ]
+        if (
+            not matched
+            or matched[0][2][0] != c_start
+            or matched[-1][2][1] != c_end
+            or sum(sp[1] - sp[0] for _, _, sp in matched) != c_end - c_start
+        ):
+            continue
+        kanji_items = [
+            (pos_i, tok, sp)
+            for pos_i, (_, tok, sp) in enumerate(matched)
+            if _contains_kanji(tok.word)
+        ]
+        if len(kanji_items) != 1:
+            continue
+        k_pos, _k_tok, k_span = kanji_items[0]
+        prefix = "".join(
+            (tok.word or "").translate(castkata2hira) for _, tok, _ in matched[:k_pos]
+        )
+        suffix = "".join(
+            (tok.word or "").translate(castkata2hira)
+            for _, tok, _ in matched[k_pos + 1 :]
+        )
+        card_hira = card_rd.translate(castkata2hira)
+        if (
+            card_hira.startswith(prefix)
+            and card_hira.endswith(suffix)
+            and len(prefix) + len(suffix) < len(card_rd)
+        ):
+            card_readings[k_span] = card_rd[len(prefix) : len(card_rd) - len(suffix)]
 
     updated: List[WordSegResult] = []
     for tok, span in zip(tokens, tok_spans):
@@ -984,153 +1043,152 @@ def build_ichimoe_token_cards(
     ruby_html_fn = getattr(mod, "_ruby_html", None)
     split_head_fn = getattr(mod, "_split_head", None)
     conj_lemma_reading_fn = getattr(mod, "_conj_lemma_reading", None)
-    reconcile_fn = getattr(mod, "_reconcile_cards_with_mecab", None)
     sub_aligned = _align_tokens_to_spans(
         sentence or "".join(subclauses), subclauses, mecab_tokens
     )
 
     token_cards: List[TokenCard] = []
     for sub_text, sub_toks in sub_aligned:
-        # fetch and reconcile ichi.moe cards via shared _fetch_reconciled_cards(sub_text, cishu_internal, sub_toks)
         cards = _fetch_reconciled_cards(sub_text, cishu_internal, sub_toks)
         if not cards:
             continue
 
         merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
         for c in merged_cards:
-            # <~>
-            # Isolates per-card construction errors so one malformed ichi.moe card
-            # never aborts the entire sentence or blanks out the Sentence Breakdown window.
-            # <~>
-            # wrap single-card extraction and TokenCard append in try/except Exception: print_exc() and continue
-            surface = (c.get("surface") or "").strip()
-            if not surface or _is_symbol_or_punct_only(surface):
-                continue
+            try:
+                surface = (c.get("surface") or "").strip()
+                if not surface or _is_symbol_or_punct_only(surface):
+                    continue
 
-            is_prt = (
-                bool(is_particle_fn(c))
-                if callable(is_particle_fn)
-                else (surface in _FALLBACK_PARTICLES)
-            )
-            tags = tags_fn(c) if callable(tags_fn) else set()
-            vcls = verb_class_fn(c) if callable(verb_class_fn) else ""
-            ckind = kind_fn(c) if callable(kind_fn) else None
+                is_prt = (
+                    bool(is_particle_fn(c))
+                    if callable(is_particle_fn)
+                    else (surface in _FALLBACK_PARTICLES)
+                )
+                tags = tags_fn(c) if callable(tags_fn) else set()
+                vcls = verb_class_fn(c) if callable(verb_class_fn) else ""
+                ckind = kind_fn(c) if callable(kind_fn) else None
 
-            verb_class = ""
-            if not is_prt:
-                if vcls:
-                    verb_class = vcls
-                elif tags & {"adj-i", "adj-ix"}:
-                    verb_class = "i-adj"
+                verb_class = ""
+                if not is_prt:
+                    if vcls:
+                        verb_class = vcls
+                    elif tags & {"adj-i", "adj-ix"}:
+                        verb_class = "i-adj"
 
-            surf_reading = (c.get("reading") or "").strip()
-            if verb_class and callable(conj_lemma_reading_fn):
-                proto, lemma_reading = conj_lemma_reading_fn(c, verb_class)
-                proto = proto or surface
-                lemma_reading = (lemma_reading or "").strip() or surf_reading
-            else:
-                proto = (base_fn(c) if callable(base_fn) else "") or surface
-                lemma_reading = surf_reading
-                if c.get("base") and callable(split_head_fn):
-                    base_rd = (split_head_fn(c["base"]).get("reading") or "").strip()
-                    if base_rd:
-                        lemma_reading = base_rd
+                surf_reading = (c.get("reading") or "").strip()
+                if verb_class and callable(conj_lemma_reading_fn):
+                    proto, lemma_reading = conj_lemma_reading_fn(c, verb_class)
+                    proto = proto or surface
+                    lemma_reading = (lemma_reading or "").strip() or surf_reading
+                else:
+                    proto = (base_fn(c) if callable(base_fn) else "") or surface
+                    lemma_reading = surf_reading
+                    if c.get("base") and callable(split_head_fn):
+                        base_rd = (
+                            split_head_fn(c["base"]).get("reading") or ""
+                        ).strip()
+                        if base_rd:
+                            lemma_reading = base_rd
 
-            senses = list(c.get("senses") or ())
-            if not senses:
-                for part in c.get("parts") or ():
-                    p_senses = part.get("senses") or ()
-                    if p_senses:
-                        senses = list(p_senses)
-                        break
-            if not senses:
-                alts = c.get("alts") or ()
-                target_rd = surf_reading.translate(castkata2hira)
-                if target_rd:
-                    for alt in alts:
-                        a_senses = alt.get("senses") or ()
-                        if (
-                            a_senses
-                            and (alt.get("reading") or "")
-                            .strip()
-                            .translate(castkata2hira)
-                            == target_rd
-                        ):
-                            senses = list(a_senses)
+                senses = list(c.get("senses") or ())
+                if not senses:
+                    for part in c.get("parts") or ():
+                        p_senses = part.get("senses") or ()
+                        if p_senses:
+                            senses = list(p_senses)
                             break
                 if not senses:
-                    for alt in alts:
-                        a_senses = alt.get("senses") or ()
-                        if a_senses:
-                            senses = list(a_senses)
-                            break
+                    alts = c.get("alts") or ()
+                    target_rd = surf_reading.translate(castkata2hira)
+                    if target_rd:
+                        for alt in alts:
+                            a_senses = alt.get("senses") or ()
+                            if (
+                                a_senses
+                                and (alt.get("reading") or "")
+                                .strip()
+                                .translate(castkata2hira)
+                                == target_rd
+                            ):
+                                senses = list(a_senses)
+                                break
+                    if not senses:
+                        for alt in alts:
+                            a_senses = alt.get("senses") or ()
+                            if a_senses:
+                                senses = list(a_senses)
+                                break
 
-            gloss_parts = [
-                (s.get("gloss") or "").strip()
-                for s in senses
-                if (s.get("gloss") or "").strip()
-            ][:2]
-            gloss = "; ".join(gloss_parts)
-            if not gloss:
-                # Passive cache lookup only (zero network I/O)
-                cached = jpdb_cishu.get_cached_entry(proto)
-                if cached is None and surface != proto:
-                    cached = jpdb_cishu.get_cached_entry(surface)
-                if cached:
-                    cached_glosses = [
-                        (g or "").strip()
-                        for g in (cached.get("glosses") or ())
-                        if (g or "").strip()
-                    ][:2]
-                    gloss = "; ".join(cached_glosses)
-            if len(gloss) > 110:
-                gloss = gloss[:107].rstrip() + "..."
+                gloss_parts = [
+                    (s.get("gloss") or "").strip()
+                    for s in senses
+                    if (s.get("gloss") or "").strip()
+                ][:2]
+                gloss = "; ".join(gloss_parts)
+                if not gloss:
+                    # Passive cache lookup only (zero network I/O)
+                    cached = jpdb_cishu.get_cached_entry(proto)
+                    if cached is None and surface != proto:
+                        cached = jpdb_cishu.get_cached_entry(surface)
+                    if cached:
+                        cached_glosses = [
+                            (g or "").strip()
+                            for g in (cached.get("glosses") or ())
+                            if (g or "").strip()
+                        ][:2]
+                        gloss = "; ".join(cached_glosses)
+                if len(gloss) > 110:
+                    gloss = gloss[:107].rstrip() + "..."
 
-            if is_prt:
-                pos_kind, pos_label = "particle", "Particle"
-            elif vcls:
-                pos_kind, pos_label = "verb", vcls
-            elif tags & {"adj-i", "adj-ix"}:
-                pos_kind, pos_label = "adj", "i-adj"
-            elif "adj-na" in tags:
-                pos_kind, pos_label = "adj", "na-adj"
-            elif ckind == "adv":
-                pos_kind, pos_label = "adv", "Adv"
-            elif ckind in ("noun", "num") and (
-                senses or gloss or c.get("conj") or c.get("parts")
-            ):
-                pos_kind, pos_label = "noun", "Noun"
-            else:
-                pos_kind, pos_label = "other", ""
+                if is_prt:
+                    pos_kind, pos_label = "particle", "Particle"
+                elif vcls:
+                    pos_kind, pos_label = "verb", vcls
+                elif tags & {"adj-i", "adj-ix"}:
+                    pos_kind, pos_label = "adj", "i-adj"
+                elif "adj-na" in tags:
+                    pos_kind, pos_label = "adj", "na-adj"
+                elif ckind == "adv":
+                    pos_kind, pos_label = "adv", "Adv"
+                elif ckind in ("noun", "num") and (
+                    senses or gloss or c.get("conj") or c.get("parts")
+                ):
+                    pos_kind, pos_label = "noun", "Noun"
+                else:
+                    pos_kind, pos_label = "other", ""
 
-            ruby = (
-                ruby_html_fn(surface, surf_reading)
-                if callable(ruby_html_fn)
-                else surface
-            )
-            form_chain = _format_form_chain(c, proto, conj_text_fn, base_fn)
-
-            conjugatable = jp_conjugator.is_conjugatable(verb_class)
-            conj_keys = jp_conjugator.conj_keys_from_card(c) if conjugatable else ""
-
-            token_cards.append(
-                TokenCard(
-                    surface=surface,
-                    reading=lemma_reading or surf_reading,
-                    surface_reading=surf_reading,
-                    ambiguous_reading=bool(c.get("has_alt_readings", False)),
-                    ruby_html=ruby,
-                    prototype=proto,
-                    pos_kind=pos_kind,
-                    pos_label=pos_label,
-                    verb_class=verb_class,
-                    gloss=gloss,
-                    form_chain=form_chain,
-                    conj_keys=conj_keys,
-                    conjugatable=conjugatable,
-                    loading=False,
+                ruby = (
+                    ruby_html_fn(surface, surf_reading)
+                    if callable(ruby_html_fn)
+                    else surface
                 )
-            )
+                form_chain = _format_form_chain(c, proto, conj_text_fn, base_fn)
+
+                conjugatable = jp_conjugator.is_conjugatable(verb_class)
+                conj_keys = jp_conjugator.conj_keys_from_card(c) if conjugatable else ""
+
+                token_cards.append(
+                    TokenCard(
+                        surface=surface,
+                        reading=lemma_reading or surf_reading,
+                        surface_reading=surf_reading,
+                        ambiguous_reading=bool(c.get("has_alt_readings", False)),
+                        ruby_html=ruby,
+                        prototype=proto,
+                        pos_kind=pos_kind,
+                        pos_label=pos_label,
+                        verb_class=verb_class,
+                        gloss=gloss,
+                        form_chain=form_chain,
+                        conj_keys=conj_keys,
+                        conjugatable=conjugatable,
+                        loading=False,
+                    )
+                )
+            except Exception:
+                print_exc()
+                continue
 
     if not token_cards:
         fallback = build_local_token_cards(mecab_tokens)
@@ -1232,48 +1290,39 @@ def analyze_hooked_text(
         subclauses = _split_subclauses(sentence)
 
         if token_mode:
-            # <~>
-            # Guards each sentence's ichi.moe refinement so an unexpected parser error in one
-            # sentence falls back to its local MeCab cards with loading=False instead of failing all sentences.
-            # <~>
-            # wrap build_ichimoe_token_cards + _sync_sentence_tokens_with_cards + make_ruby_html in try/except:
-            # on exception: print_exc(), keep existing local token_cards for breakdowns[s_idx], mark each tc.loading = False
-            breakdowns[s_idx].token_cards = build_ichimoe_token_cards(
-                subclauses, internal, sentence_tokens[s_idx], sentence=sentence
-            )
-            synced_tokens = _sync_sentence_tokens_with_cards(
-                sentence, sentence_tokens[s_idx], breakdowns[s_idx].token_cards
-            )
-            breakdowns[s_idx].tokens = synced_tokens
-            breakdowns[s_idx].ruby_html = make_ruby_html(synced_tokens)
+            try:
+                breakdowns[s_idx].token_cards = build_ichimoe_token_cards(
+                    subclauses, internal, sentence_tokens[s_idx], sentence=sentence
+                )
+                synced_tokens = _sync_sentence_tokens_with_cards(
+                    sentence, sentence_tokens[s_idx], breakdowns[s_idx].token_cards
+                )
+                breakdowns[s_idx].tokens = synced_tokens
+                breakdowns[s_idx].ruby_html = make_ruby_html(synced_tokens)
+            except Exception:
+                print_exc()
+                for tc in breakdowns[s_idx].token_cards:
+                    tc.loading = False
             if on_progress is not None and not cancel_event.is_set():
                 on_progress(_snapshot(breakdowns), "progress")
             continue
 
-        # <~>
-        # Runs the same reconciled-card fetch and sentence/block token reading sync in classic
-        # phrase-block mode as in vertical token-card mode so header furigana, block-title furigana,
-        # and character-name boundaries stay identical regardless of the beta toggle.
-        # <~>
         refined_blocks: List[PhraseBlock] = []
+        all_reconciled_cards: list = []
         sub_aligned_tokens = _align_tokens_to_spans(
             sentence, subclauses, sentence_tokens[s_idx]
         )
-        # collect all_reconciled_cards across subclauses for sentence-header reading sync
-        # for each (sub_text, sub_toks) in sub_aligned_tokens:
-        # check cancel_event
-        # cards = _fetch_reconciled_cards(sub_text, internal, sub_toks)
-        # extend all_reconciled_cards with cards
-        # synced_sub_toks = _sync_sentence_tokens_with_cards(sub_text, sub_toks, cards)
-        # chunks = chunk_with_cishu_windows(sub_text, internal, synced_sub_toks, reconciled_cards=cards)
-        # append PhraseBlock(text=b_text, sentence=sub_text, tokens=b_toks, ruby_html=make_ruby_html(b_toks), loading=True)
-        # if all_reconciled_cards is non-empty:
-        # synced_sent_toks = _sync_sentence_tokens_with_cards(sentence, sentence_tokens[s_idx], all_reconciled_cards)
-        # update breakdowns[s_idx].tokens = synced_sent_toks and breakdowns[s_idx].ruby_html = make_ruby_html(synced_sent_toks)
         for sub_text, sub_toks in sub_aligned_tokens:
             if cancel_event.is_set():
                 return breakdowns
-            chunks = chunk_with_cishu_windows(sub_text, internal, sub_toks)
+            cards = _fetch_reconciled_cards(sub_text, internal, sub_toks)
+            all_reconciled_cards.extend(cards)
+            synced_sub_toks = _sync_sentence_tokens_with_cards(
+                sub_text, sub_toks, cards
+            )
+            chunks = chunk_with_cishu_windows(
+                sub_text, internal, synced_sub_toks, reconciled_cards=cards
+            )
             for b_text, b_toks in chunks:
                 refined_blocks.append(
                     PhraseBlock(
@@ -1284,6 +1333,12 @@ def analyze_hooked_text(
                         loading=True,
                     )
                 )
+        if all_reconciled_cards:
+            synced_sent_toks = _sync_sentence_tokens_with_cards(
+                sentence, sentence_tokens[s_idx], all_reconciled_cards
+            )
+            breakdowns[s_idx].tokens = synced_sent_toks
+            breakdowns[s_idx].ruby_html = make_ruby_html(synced_sent_toks)
 
         if refined_blocks:
             breakdowns[s_idx].blocks = refined_blocks

@@ -747,7 +747,7 @@ class SentenceBreakdownWindow(closeashidewindow):
                 out.append(
                     '<span class="sb-tok-wrap" data-scope="{sc}" data-tidx="{ti}" data-word="{w}" data-proto="{p}" '
                     "onmouseenter=\"sbTokRangeEnter('{sc}',{ti});sbTokHoverIn('{sc}',{ti})\" "
-                    'onmouseleave="sbTokHoverOut(\'{sc}\')">'
+                    "onmouseleave=\"sbTokHoverOut('{sc}')\">"
                     "{tok}"
                     '<span class="sb-tok-bar" role="button" tabindex="-1" '
                     "onmousedown=\"sbTokRangeDown(event,'{sc}',{ti})\" "
@@ -776,38 +776,69 @@ class SentenceBreakdownWindow(closeashidewindow):
         return "".join(out)
 
     @staticmethod
-    # <~>
-    # Maps both vertical token cards and classic phrase blocks onto their char-span-aligned
-    # sentence-header token indices so bidirectional hover mirroring works identically in both modes.
-    # Replaces the vertical-only _map_token_cards_to_header_tidxs helper.
-    # <~>
     def _map_surfaces_to_header_tidxs(
         sentence: str,
         tokens,
         surfaces: List[str],
         item_tokens_list: Optional[List] = None,
     ) -> List[List[int]]:
-        # return list of empty lists if sentence, tokens, or surfaces is empty
+        if not sentence or not tokens or not surfaces:
+            return [[] for _ in (surfaces or ())]
 
-        # build tok_spans list of (t_idx, start, end) for all non-delimiter, non-empty tokens in forward order
+        tok_spans: List[tuple[int, int, int]] = []
+        pos = 0
+        for t_idx, tok in enumerate(tokens):
+            w = tok.word or ""
+            if not w:
+                continue
+            idx = sentence.find(w, pos)
+            if idx >= 0:
+                end = idx + len(w)
+                pos = end
+                if not (tok.isdeli or tok.isshit or not w.strip()):
+                    tok_spans.append((t_idx, idx, end))
 
-        # forward-only scan over surfaces (with optional parallel item_tokens_list for classic phrase blocks)
-        # initialize cpos = 0 and empty result list
+        result: List[List[int]] = []
+        cpos = 0
         for idx, surf in enumerate(surfaces):
-            # if surf is empty, append [] and continue
-            # find surf in sentence starting at cpos
-            # if found at pos:
-                # set end = pos + len(surf), advance cpos = end
-                # append all ti in tok_spans overlapping [pos, end)
-            # else if item_tokens_list has non-empty tokens for idx:
-                # find first and last non-delimiter item token words forward from cpos in sentence
-                # if matched span [lo_pos, hi_end) found:
-                    # advance cpos = hi_end and append all overlapping ti from tok_spans
-                # else: append []
-            # else:
-                # append [] without advancing cpos so later items still align
-        # return result
-        return [[] for _ in (surfaces or ())]
+            if not surf:
+                result.append([])
+                continue
+            found = sentence.find(surf, cpos)
+            if found >= 0:
+                end = found + len(surf)
+                cpos = end
+                result.append(
+                    [ti for ti, ts, te in tok_spans if ts < end and te > found]
+                )
+            elif (
+                item_tokens_list
+                and idx < len(item_tokens_list)
+                and item_tokens_list[idx]
+            ):
+                lo_pos = -1
+                hi_end = -1
+                scan = cpos
+                for itok in item_tokens_list[idx]:
+                    iw = itok.word or ""
+                    if not iw.strip() or itok.isdeli or itok.isshit:
+                        continue
+                    p = sentence.find(iw, scan)
+                    if p >= 0:
+                        if lo_pos < 0:
+                            lo_pos = p
+                        hi_end = p + len(iw)
+                        scan = hi_end
+                if lo_pos >= 0 and hi_end > lo_pos:
+                    cpos = hi_end
+                    result.append(
+                        [ti for ti, ts, te in tok_spans if ts < hi_end and te > lo_pos]
+                    )
+                else:
+                    result.append([])
+            else:
+                result.append([])
+        return result
 
     @classmethod
     def _map_token_cards_to_header_tidxs(
@@ -903,29 +934,19 @@ class SentenceBreakdownWindow(closeashidewindow):
                 )
 
             tidxs_attr = ",".join(str(i) for i in card_tidxs[c_idx])
-            # <~>
-            # Tags vertical token card rows with shared .sb-item-row attributes (data-kind="card",
-            # data-iidx, data-tidxs, data-word, data-proto) and routes hover/drag into the unified
-            # sbItemHoverIn/Out and sbItemRangeDown/Enter handlers shared with classic phrase blocks.
-            # <~>
-            # emit .sb-tcard-row.sb-item-row with data-kind="card", data-sidx, data-iidx=c_idx,
-            # data-tidxs=tidxs_attr, data-word=surf_attr, data-proto=proto_attr,
-            # onmouseenter="sbItemHoverIn(s_idx, c_idx)", onmouseleave="sbItemHoverOut()"
-            # wire .sb-tcard-rail and .sb-tcard.sb-item-body onmousedown/onmouseenter to sbItemRangeDown/Enter
-            # keep existing left/right/actions layout, independent copy/speak buttons, and Conjugations button intact
             rows.append(
-                '<div class="sb-tcard-row" data-sidx="{sidx}" data-cidx="{cidx}" '
-                'data-tidxs="{tidxs}" '
-                'onmouseenter="sbCardHoverIn({sidx},{cidx})" '
-                'onmouseleave="sbCardHoverOut()">'
+                '<div class="sb-tcard-row sb-item-row" data-kind="card" '
+                'data-sidx="{sidx}" data-iidx="{cidx}" '
+                'data-tidxs="{tidxs}" data-word="{w}" data-proto="{p}" '
+                'onmouseenter="sbItemHoverIn({sidx},{cidx})" '
+                'onmouseleave="sbItemHoverOut()">'
                 '<span class="sb-tcard-rail" role="button" tabindex="-1" '
-                'onmousedown="sbCardRangeDown(event,{sidx},{cidx})" '
-                'onmouseenter="sbCardRangeEnter({sidx},{cidx})" '
+                'onmousedown="sbItemRangeDown(event,{sidx},{cidx})" '
+                'onmouseenter="sbItemRangeEnter({sidx},{cidx})" '
                 'title="Click for single word, drag for range, or drag endpoints to adjust"></span>'
-                '<div class="sb-tcard" data-sidx="{sidx}" data-cidx="{cidx}" '
-                'data-word="{w}" data-proto="{p}" '
-                'onmousedown="sbCardRangeDown(event,{sidx},{cidx})" '
-                'onmouseenter="sbCardRangeEnter({sidx},{cidx})">'
+                '<div class="sb-tcard sb-item-body" '
+                'onmousedown="sbItemRangeDown(event,{sidx},{cidx})" '
+                'onmouseenter="sbItemRangeEnter({sidx},{cidx})">'
                 '<div class="sb-tcard-left">'
                 '<div class="sb-tcard-surf">{surf}</div>'
                 "{pos}"
@@ -965,30 +986,85 @@ class SentenceBreakdownWindow(closeashidewindow):
             '<div class="sb-tcards" data-sidx="{sidx}" data-sentence="{s}">{rows}</div>'
         ).format(sidx=s_idx, s=sent_attr, rows="".join(rows))
 
-    # <~>
-    # Renders classic phrase blocks using the same .sb-item-row contract, header-token span
-    # mapping, bidirectional hover mirroring, unified range drag, and independent copy button
-    # as vertical token cards so both modes share identical QoL behavior.
-    # <~>
     def _render_phrase_blocks_html(
         self,
         s_idx: int,
         sb: SentenceBreakdown,
     ) -> str:
-        # map each block in sb.blocks to header token indices via _map_surfaces_to_header_tidxs(sb.sentence, sb.tokens, [b.text ...], [b.tokens ...])
-        # build block_cards list:
+        sent_attr = html.escape(sb.sentence, quote=True)
+        block_tidxs = self._map_surfaces_to_header_tidxs(
+            sb.sentence,
+            sb.tokens,
+            [b.text or "" for b in sb.blocks],
+            [b.tokens for b in sb.blocks],
+        )
+        block_cards: List[str] = []
         for b_idx, block in enumerate(sb.blocks):
-            # render interactive block-title tokens via _render_tokens_html(block.tokens, block.sentence, block.ruby_html or escaped block.text, scope_id="b-{s_idx}-{b_idx}")
-            # select body HTML: _clean_cishu_html(block.cishu_html), or "Translating..." while block.loading, or muted token summary fallback
-            # emit .sb-block.sb-item-row.sb-item-body with data-kind="block", data-sidx=s_idx, data-iidx=b_idx,
-            # data-tidxs=comma-joined header indices, data-word=escaped block.text, data-proto="",
-            # onmouseenter="sbItemHoverIn(s_idx, b_idx);sbItemRangeEnter(s_idx, b_idx)", onmouseleave="sbItemHoverOut()",
-            # onmousedown="sbItemRangeDown(event, s_idx, b_idx)" (drop legacy sbBlockDblClick)
-            # inside .sb-block-head: keep .sb-block-title and .sb-actions with independent sbCopyText (title "Copy block"), sbSpeak, and sbLookup(word, sentence, '', 'phrase')
-            # inside .sb-block-body: render body HTML
-            pass
-        # wrap block_cards in <div class="sb-blocks" data-sidx="{s_idx}" data-sentence="{sent_attr}">
-        return ""
+            blk_scope = "b-{}-{}".format(s_idx, b_idx)
+            blk_disp = self._render_tokens_html(
+                block.tokens,
+                block.sentence,
+                block.ruby_html or html.escape(block.text),
+                scope_id=blk_scope,
+            )
+            blk_attr = html.escape(block.text, quote=True)
+            blk_sent_attr = html.escape(block.sentence, quote=True)
+            tidxs_attr = ",".join(str(i) for i in block_tidxs[b_idx])
+
+            if block.cishu_html:
+                body = self._clean_cishu_html(block.cishu_html)
+            elif block.loading:
+                body = '<div class="sb-muted">Translating...</div>'
+            else:
+                tok_summary = " · ".join(
+                    "{}{}".format(
+                        html.escape(t.word),
+                        " ({})".format(html.escape(t.kana))
+                        if t.kana and t.kana != t.word
+                        else "",
+                    )
+                    for t in block.tokens
+                )
+                body = '<div class="sb-muted">{}</div>'.format(
+                    tok_summary or html.escape(block.text)
+                )
+
+            block_cards.append(
+                '<div class="sb-block sb-item-row sb-item-body" data-kind="block" '
+                'data-sidx="{sidx}" data-iidx="{bidx}" data-tidxs="{tidxs}" '
+                'data-word="{w}" data-proto="" '
+                'onmouseenter="sbItemHoverIn({sidx},{bidx});sbItemRangeEnter({sidx},{bidx})" '
+                'onmouseleave="sbItemHoverOut()" '
+                'onmousedown="sbItemRangeDown(event,{sidx},{bidx})">'
+                '<div class="sb-block-head">'
+                '<span class="sb-block-title" onmouseleave="sbTokRangeLeave(\'{bscope}\')">{disp}</span>'
+                '<div class="sb-actions">'
+                '<button class="sb-btn" type="button" data-text="{w}" '
+                'onclick="event.stopPropagation();sbCopyText(this.dataset.text)" '
+                'title="Copy block">&#9986;</button>'
+                '<button class="sb-btn" type="button" data-text="{w}" '
+                'onclick="event.stopPropagation();sbSpeak(this.dataset.text)" '
+                'title="Speak block">&#128266;</button>'
+                '<button class="sb-btn" type="button" data-word="{w}" data-sentence="{s}" '
+                "onclick=\"event.stopPropagation();sbLookup(this.dataset.word,this.dataset.sentence,'','phrase')\" "
+                'title="Look up full block">&#128214;</button>'
+                "</div>"
+                "</div>"
+                '<div class="sb-block-body">{body}</div>'
+                "</div>".format(
+                    sidx=s_idx,
+                    bidx=b_idx,
+                    tidxs=tidxs_attr,
+                    bscope=blk_scope,
+                    w=blk_attr,
+                    s=blk_sent_attr,
+                    disp=blk_disp,
+                    body=body,
+                )
+            )
+        return (
+            '<div class="sb-blocks" data-sidx="{sidx}" data-sentence="{s}">{blocks}</div>'
+        ).format(sidx=s_idx, s=sent_attr, blocks="".join(block_cards))
 
     def _render_document_html(self) -> str:
         vars_css = ";".join(
@@ -1018,20 +1094,47 @@ class SentenceBreakdownWindow(closeashidewindow):
                 "</div>"
             )
         else:
-            # <~>
-            # Emits one shared sentence section and header bar for both Vertical Token Cards and
-            # Classic Phrase Blocks so data-sidx, data-sentence, sticky header, token selection,
-            # and independent sentence copy/speak/lookup buttons never diverge between modes.
-            # <~>
             token_mode = bool(globalconfig.get("sentencebreakdown_token_mode", False))
             for s_idx, sb in enumerate(self._breakdowns):
-                # render sentence header tokens via _render_tokens_html(sb.tokens, sb.sentence, sb.ruby_html or escaped sentence, scope_id="s-{s_idx}")
-                # render body_html via _render_token_cards_html(s_idx, sb) when token_mode is True, else _render_phrase_blocks_html(s_idx, sb)
-                # emit shared <section class="sb-sentence" data-sidx="{s_idx}" data-sentence="{sent_attr}">
-                # containing <header class="sb-sentence-head"> with #idx badge, .sb-sentence-text,
-                # and independent actions: Copy sentence (sbCopyText), Speak sentence (sbSpeak), Look up full sentence (sbLookup(..., 'phrase'))
-                # followed directly by body_html
-                pass
+                sent_scope = "s-{}".format(s_idx)
+                sent_disp = self._render_tokens_html(
+                    sb.tokens,
+                    sb.sentence,
+                    sb.ruby_html or html.escape(sb.sentence),
+                    scope_id=sent_scope,
+                )
+                sent_attr = html.escape(sb.sentence, quote=True)
+                body_html = (
+                    self._render_token_cards_html(s_idx, sb)
+                    if token_mode
+                    else self._render_phrase_blocks_html(s_idx, sb)
+                )
+                parts.append(
+                    '<section class="sb-sentence" data-sidx="{sidx}" data-sentence="{s}">'
+                    '<header class="sb-sentence-head">'
+                    '<span class="sb-badge">#{idx}</span>'
+                    '<span class="sb-sentence-text" onmouseleave="sbTokRangeLeave(\'{sscope}\')">{disp}</span>'
+                    '<div class="sb-actions">'
+                    '<button class="sb-btn" type="button" data-text="{s}" '
+                    'onclick="event.stopPropagation();sbCopyText(this.dataset.text)" '
+                    'title="Copy sentence">&#9986;</button>'
+                    '<button class="sb-btn" type="button" data-text="{s}" '
+                    'onclick="sbSpeak(this.dataset.text)" title="Speak sentence">&#128266;</button>'
+                    '<button class="sb-btn" type="button" data-word="{s}" data-sentence="{s}" '
+                    "onclick=\"sbLookup(this.dataset.word,this.dataset.sentence,'','phrase')\" "
+                    'title="Look up full sentence">&#128214;</button>'
+                    "</div>"
+                    "</header>"
+                    "{body}"
+                    "</section>".format(
+                        sidx=s_idx,
+                        sscope=sent_scope,
+                        idx=s_idx + 1,
+                        disp=sent_disp,
+                        s=sent_attr,
+                        body=body_html,
+                    )
+                )
 
         body_classes = []
         if globalconfig.get("sentencebreakdown_pin_header", True):
@@ -1076,7 +1179,6 @@ class SentenceBreakdownWindow(closeashidewindow):
             ".sb-block{background:var(--block);border:1px solid var(--border);"
             "border-left:3px solid var(--accent);border-radius:6px;padding:6px 10px;"
             "cursor:pointer;transition:background 0.12s,border-color 0.12s;}"
-            # apply identical soft hover surface tint on direct hover and header-token mirror hover for classic .sb-block rows
             "body.sb-card-hover .sb-block:not(.sb-range-selected):hover,"
             "body.sb-card-hover .sb-block.sb-mirror-hover:not(.sb-range-selected){background:var(--card-hover-bg);}"
             ".sb-block-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:2px;}"
@@ -1170,81 +1272,246 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.querySelectorAll('.lunabare').forEach(function(el){"
             "el.style.fontSize='calc(var(--sb-fs) * var(--sb-cishu-scale))';});"
             "_sbScheduleStickyUpdate();}"
-            # <~>
-            # Unifies item selection, click-and-drag range selection, edge resizing, edge auto-scroll,
-            # and bidirectional card/block <-> sentence-header hover mirroring under one shared
-            # .sb-item-row controller so vertical token cards and classic phrase blocks stay in sync.
-            # <~>
-            # state variables: _sbItemSel, _sbItemDrag, _sbTokSel, _sbTokDrag, _sbCombined, _sbDragPt, _sbAutoScrollRaf, _sbAutoScrollLastTs
-            # constants: _SB_SCROLL_EDGE=56, _SB_SCROLL_MIN=4, _SB_SCROLL_MAX=22
-            # helper _sbItems(sIdx): returns document.querySelectorAll('.sb-item-row[data-sidx="'+sIdx+'"]')
-            # helper _sbTokItems(sc): returns document.querySelectorAll('[data-scope="'+sc+'"]')
-            # helper _sbClearClasses(): removes sb-range-selected, sb-range-edge from .sb-item-row/.sb-item-body and sb-tok-* from .sb-tok-wrap
-            # helper sbRangeClear(): stops auto-scroll, clears _sbItemSel/_sbItemDrag/_sbTokSel/_sbTokDrag/_sbCombined, removes body.sb-dragging, clears classes, syncs empty selection to host
-            # helper sbCopyText(t): unchanged clipboard bridge with navigator.clipboard + textarea fallback (remove legacy sbCopyScope)
-            #
-            # <~> Bidirectional hover mirroring between .sb-item-row (cards OR blocks) and s-* header tokens. <~>
-            # _sbHoverKey tracks active hover target ('i:sIdx:iIdx' or 't:sc:tIdx')
-            # _sbClearMirrorHover(): clears _sbHoverKey and removes .sb-mirror-hover from .sb-tok-wrap and .sb-item-row
-            # sbItemHoverIn(sIdx, iIdx):
-            #   if body lacks .sb-card-hover -> clear mirror hover and return
-            #   dedup on _sbHoverKey === 'i:'+sIdx+':'+iIdx
-            #   clear prior mirror hover, set _sbHoverKey
-            #   find .sb-item-row[data-sidx][data-iidx], split dataset.tidxs, add .sb-mirror-hover to each matching s-{sIdx} .sb-tok-wrap
-            # sbItemHoverOut(): call _sbClearMirrorHover()
-            # sbTokHoverIn(sc, tIdx):
-            #   if sc does not start with 's-' (i.e. block-title b-* tokens) -> return without clearing parent block's mirror hover
-            #   if body lacks .sb-card-hover -> clear mirror hover and return
-            #   dedup on _sbHoverKey === 't:'+sc+':'+tIdx
-            #   clear prior mirror hover, set _sbHoverKey
-            #   for each .sb-item-row[data-sidx=sc.slice(2)] whose dataset.tidxs contains String(tIdx), add .sb-mirror-hover
-            # sbTokHoverOut(sc): if sc starts with 's-', call _sbClearMirrorHover()
-            # _sbSyncHoverAtPoint(x, y):
-            #   if body lacks .sb-card-hover -> clear mirror hover and return
-            #   hit-test elementFromPoint(clamped x, clamped y)
-            #   if inside .sb-item-row -> call sbItemHoverIn(sIdx, iIdx)
-            #   else if inside .sb-tok-wrap with scope starting with 's-' -> call sbTokHoverIn(scope, tIdx)
-            #   else -> call _sbClearMirrorHover()
-            #
-            # <~> Unified drag-sync, edge auto-scroll, range paint, and lookup dispatch for cards and blocks. <~>
-            # _sbSyncItemDragAtPointer():
-            #   clamp _sbDragPt into viewport, hit-test elementFromPoint, call _sbSyncHoverAtPoint(cx, cy)
-            #   if hit is inside .sb-item-row with matching sIdx -> call sbItemRangeEnter(sIdx, iIdx) and return
-            #   otherwise pick nearest .sb-item-row in sIdx vertically by clientY (clamping above first / below last) and call sbItemRangeEnter
-            # _sbComputeAutoScrollDelta / _sbAutoScrollStep / _sbUpdateAutoScroll / _sbStopAutoScroll:
-            #   same edge-scroll ramp (56px edge, 4..22px per frame) driving _sbSyncItemDragAtPointer() when _sbItemDrag is active
-            # _sbPaintItemRange(sIdx, lo, hi):
-            #   clear classes, then mark .sb-item-row and its child .sb-item-body (if distinct) with .sb-range-selected and edge .sb-range-edge when lo < hi
-            # _sbCommitItemSelection(sIdx, lo, hi):
-            #   clear token drag/sel, record _sbItemSel={sIdx, lo, hi}, paint range
-            #   collect dataset.word across rows [lo..hi] into _sbCombined, capture singleProto and itemKind ('card'|'block') from lo
-            #   clear native text selection + focus body + sync _sbCombined to host
-            #   read full sentence from parent .sb-sentence[data-sidx] dataset.sentence
-            #   if itemKind === 'card' and lo === hi: call sbLookup(_sbCombined, sent, singleProto, 'token')
-            #   else: call sbLookup(_sbCombined, sent, '', 'phrase')
-            # sbItemRangeEnter(sIdx, iIdx): update _sbItemDrag.end/moved and repaint range
-            # sbItemRangeDown(ev, sIdx, iIdx):
-            #   ignore non-left clicks and interactive children (.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,.sb-conj-btn,button,a)
-            #   preventDefault + stopPropagation, call sbItemHoverIn(sIdx, iIdx), clear native selection, add body.sb-dragging, set _sbDragPt
-            #   support edge-resize drag when clicking lo or hi of an existing multi-item _sbItemSel, else start fresh _sbItemDrag and paint single item
-            #
-            # <~> Token-bar selection (sentence header s-* and classic block-title b-* scopes). <~>
-            # keep _sbPaintTokRange, _sbCommitTokSelection (reading parent .sb-sentence[data-sidx] for multi-token s-* drags, empty sentence for single-token clicks),
-            # sbTokRangeLeave, sbTokRangeEnter, sbTokRangeDown (clearing _sbItemDrag/_sbItemSel instead of separate block/card vars)
-            #
-            # <~> Global drag completion, pointer/scroll/blur listeners, empty-space deselect, and Ctrl+C/copy hooks. <~>
-            # _sbFinishDrag():
-            #   capture lastPt=_sbDragPt, stop auto-scroll, clear _sbDragPt, remove body.sb-dragging
-            #   if _sbTokDrag -> commit token range (or single startEnd on unmoved resize)
-            #   if _sbItemDrag -> commit item range (or single end on unmoved resize), then if lastPt call _sbSyncHoverAtPoint(lastPt.x, lastPt.y)
-            # window mousemove: finish drag if buttons&1===0; if _sbItemDrag -> update _sbDragPt, _sbSyncItemDragAtPointer(), _sbUpdateAutoScroll()
-            # window scroll (passive): if _sbItemDrag -> _sbSyncItemDragAtPointer()
-            # document dragstart: preventDefault while _sbItemDrag or _sbTokDrag
-            # window mouseup: _sbFinishDrag
-            # window blur: _sbFinishDrag(); _sbClearMirrorHover()
-            # document mouseleave: _sbClearMirrorHover
-            # document mousedown: left-click outside scrollbars and outside .sb-item-row,.sb-tcard-rail,.sb-tok,.sb-tok-bar,button,a clears selection via sbRangeClear()
-            # document keydown (Escape / Ctrl+C) & copy event: unchanged behavior using _sbCombined
+            "var _sbItemSel=null,_sbItemDrag=null,_sbTokSel=null,_sbTokDrag=null,_sbCombined='';"
+            "var _sbDragPt=null,_sbAutoScrollRaf=0,_sbAutoScrollLastTs=0;"
+            "var _SB_SCROLL_EDGE=56,_SB_SCROLL_MIN=4,_SB_SCROLL_MAX=22;"
+            "function _sbItems(sIdx){return document.querySelectorAll('.sb-item-row[data-sidx=\"'+sIdx+'\"]');}"
+            "function _sbTokItems(sc){return document.querySelectorAll('[data-scope=\"'+sc+'\"]');}"
+            "function _sbClearClasses(){"
+            "document.querySelectorAll('.sb-item-row,.sb-item-body').forEach(function(el){"
+            "el.classList.remove('sb-range-selected','sb-range-edge');});"
+            "document.querySelectorAll('.sb-tok-wrap').forEach(function(el){"
+            "el.classList.remove('sb-tok-anchor','sb-tok-preview','sb-tok-selected','sb-tok-edge');});}"
+            "function _sbStopAutoScroll(){"
+            "if(_sbAutoScrollRaf){cancelAnimationFrame(_sbAutoScrollRaf);_sbAutoScrollRaf=0;}"
+            "_sbAutoScrollLastTs=0;}"
+            "function sbRangeClear(){"
+            "_sbStopAutoScroll();_sbDragPt=null;_sbItemSel=null;_sbItemDrag=null;"
+            "_sbTokSel=null;_sbTokDrag=null;_sbCombined='';"
+            "document.body.classList.remove('sb-dragging');_sbClearClasses();_sbSyncSelectionToHost('');}"
+            "function sbCopyText(t){if(!t)return;"
+            "if(window.LUNAJSObject&&window.LUNAJSObject.luna_sb_copy){window.LUNAJSObject.luna_sb_copy(t);return;}"
+            "if(window.luna_sb_copy){window.luna_sb_copy(t);return;}"
+            "if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).catch(function(){});return;}"
+            "var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';"
+            "document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}"
+            "var _sbHoverKey='';"
+            "function _sbClearMirrorHover(){"
+            "_sbHoverKey='';"
+            "document.querySelectorAll('.sb-tok-wrap.sb-mirror-hover,.sb-item-row.sb-mirror-hover').forEach(function(el){"
+            "el.classList.remove('sb-mirror-hover');});}"
+            "function sbItemHoverIn(sIdx,iIdx){"
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var key='i:'+sIdx+':'+iIdx;"
+            "if(_sbHoverKey===key)return;"
+            "_sbClearMirrorHover();_sbHoverKey=key;"
+            "var row=document.querySelector('.sb-item-row[data-sidx=\"'+sIdx+'\"][data-iidx=\"'+iIdx+'\"]');"
+            "var raw=row&&row.dataset.tidxs?row.dataset.tidxs:'';"
+            "if(!raw)return;"
+            "var sc='s-'+sIdx,ids=raw.split(',');"
+            "for(var i=0;i<ids.length;i++){"
+            "var tid=ids[i];if(!tid)continue;"
+            "var tok=document.querySelector('.sb-tok-wrap[data-scope=\"'+sc+'\"][data-tidx=\"'+tid+'\"]');"
+            "if(tok)tok.classList.add('sb-mirror-hover');}}"
+            "function sbItemHoverOut(){_sbClearMirrorHover();}"
+            "function sbTokHoverIn(sc,tIdx){"
+            # Ignore b-* block-title tokens so hovering inside a block never clears its header mirror hover
+            "if(!sc||sc.indexOf('s-')!==0)return;"
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var key='t:'+sc+':'+tIdx;"
+            "if(_sbHoverKey===key)return;"
+            "_sbClearMirrorHover();_sbHoverKey=key;"
+            "var sIdx=sc.slice(2),needle=String(tIdx);"
+            "document.querySelectorAll('.sb-item-row[data-sidx=\"'+sIdx+'\"]').forEach(function(row){"
+            "var raw=row.dataset.tidxs||'';"
+            "if(raw&&raw.split(',').indexOf(needle)!==-1)row.classList.add('sb-mirror-hover');});}"
+            "function sbTokHoverOut(sc){if(sc&&sc.indexOf('s-')===0)_sbClearMirrorHover();}"
+            "function _sbSyncHoverAtPoint(x,y){"
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
+            "var cx=Math.max(0,Math.min(maxX,x)),cy=Math.max(0,Math.min(maxY,y));"
+            "var hit=document.elementFromPoint(cx,cy);"
+            "var row=hit&&hit.closest?hit.closest('.sb-item-row'):null;"
+            "if(row){sbItemHoverIn(parseInt(row.dataset.sidx,10),parseInt(row.dataset.iidx,10));return;}"
+            "var tok=hit&&hit.closest?hit.closest('.sb-tok-wrap'):null;"
+            "if(tok&&tok.dataset.scope&&tok.dataset.scope.indexOf('s-')===0){"
+            "sbTokHoverIn(tok.dataset.scope,parseInt(tok.dataset.tidx,10));return;}"
+            "_sbClearMirrorHover();}"
+            "function _sbSyncItemDragAtPointer(){"
+            "if(!_sbItemDrag||!_sbDragPt)return;"
+            "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
+            "var cx=Math.max(0,Math.min(maxX,_sbDragPt.x)),cy=Math.max(0,Math.min(maxY,_sbDragPt.y));"
+            "var hit=document.elementFromPoint(cx,cy);"
+            "_sbSyncHoverAtPoint(cx,cy);"
+            "var row=hit&&hit.closest?hit.closest('.sb-item-row'):null;"
+            "if(row&&parseInt(row.dataset.sidx,10)===_sbItemDrag.sIdx){"
+            "sbItemRangeEnter(_sbItemDrag.sIdx,parseInt(row.dataset.iidx,10));return;}"
+            "var items=_sbItems(_sbItemDrag.sIdx);"
+            "if(!items.length)return;"
+            "var py=_sbDragPt.y,best=null,bestDist=Infinity;"
+            "for(var i=0;i<items.length;i++){"
+            "var r=items[i].getBoundingClientRect();"
+            "if(py>=r.top&&py<=r.bottom){sbItemRangeEnter(_sbItemDrag.sIdx,parseInt(items[i].dataset.iidx,10));return;}"
+            "var d=Math.abs(py-(r.top+r.bottom)/2);"
+            "if(d<bestDist){bestDist=d;best=items[i];}}"
+            "if(py<items[0].getBoundingClientRect().top){sbItemRangeEnter(_sbItemDrag.sIdx,parseInt(items[0].dataset.iidx,10));return;}"
+            "if(py>items[items.length-1].getBoundingClientRect().bottom){sbItemRangeEnter(_sbItemDrag.sIdx,parseInt(items[items.length-1].dataset.iidx,10));return;}"
+            "if(best)sbItemRangeEnter(_sbItemDrag.sIdx,parseInt(best.dataset.iidx,10));}"
+            "function _sbComputeAutoScrollDelta(clientY,dtMs){"
+            "var ih=window.innerHeight||0;"
+            "var topDepth=_SB_SCROLL_EDGE-clientY,botDepth=clientY-(ih-_SB_SCROLL_EDGE);"
+            "var depth=0,dir=0;"
+            "if(topDepth>0&&topDepth>=botDepth){depth=topDepth;dir=-1;}"
+            "else if(botDepth>0){depth=botDepth;dir=1;}"
+            "else return 0;"
+            "var ratio=Math.max(0,Math.min(1,depth/_SB_SCROLL_EDGE));"
+            "var speed=_SB_SCROLL_MIN+(_SB_SCROLL_MAX-_SB_SCROLL_MIN)*ratio;"
+            "var dt=Math.min(dtMs>0?dtMs:16.67,50);"
+            "return dir*speed*(dt/16.67);}"
+            "function _sbAutoScrollStep(now){"
+            "_sbAutoScrollRaf=0;"
+            "if(!_sbItemDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "var dtMs=_sbAutoScrollLastTs?(now-_sbAutoScrollLastTs):16.67;"
+            "_sbAutoScrollLastTs=now;"
+            "var delta=_sbComputeAutoScrollDelta(_sbDragPt.y,dtMs);"
+            "if(!delta){_sbStopAutoScroll();return;}"
+            "var beforeY=window.scrollY;"
+            "window.scrollBy(0,delta);"
+            "if(window.scrollY!==beforeY)_sbSyncItemDragAtPointer();"
+            "_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}"
+            "function _sbUpdateAutoScroll(){"
+            "if(!_sbItemDrag||!_sbDragPt){_sbStopAutoScroll();return;}"
+            "var y=_sbDragPt.y,ih=window.innerHeight||0;"
+            "if(y<_SB_SCROLL_EDGE||y>ih-_SB_SCROLL_EDGE){"
+            "if(!_sbAutoScrollRaf){_sbAutoScrollLastTs=0;_sbAutoScrollRaf=requestAnimationFrame(_sbAutoScrollStep);}}"
+            "else{_sbStopAutoScroll();}}"
+            "function _sbPaintItemRange(sIdx,lo,hi){"
+            "_sbClearClasses();"
+            "_sbItems(sIdx).forEach(function(el){var i=parseInt(el.dataset.iidx,10);"
+            "if(i>=lo&&i<=hi){el.classList.add('sb-range-selected');"
+            "var body=el.classList.contains('sb-item-body')?null:el.querySelector('.sb-item-body');"
+            "if(body)body.classList.add('sb-range-selected');"
+            "if(lo<hi&&(i===lo||i===hi)){el.classList.add('sb-range-edge');"
+            "if(body)body.classList.add('sb-range-edge');}}});}"
+            "function _sbCommitItemSelection(sIdx,lo,hi){"
+            "_sbTokDrag=null;_sbTokSel=null;_sbItemSel={sIdx:sIdx,lo:lo,hi:hi};"
+            "_sbPaintItemRange(sIdx,lo,hi);"
+            "var parts=[],singleProto='',itemKind='block';"
+            "_sbItems(sIdx).forEach(function(el){var i=parseInt(el.dataset.iidx,10);"
+            "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
+            "if(i===lo){singleProto=el.dataset.proto||'';itemKind=el.dataset.kind||'block';}}});"
+            "_sbCombined=parts.join('');"
+            "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
+            "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sIdx+'\"]');"
+            "var sent=(sec&&sec.dataset.sentence)?sec.dataset.sentence:'';"
+            "if(itemKind==='card'&&lo===hi)sbLookup(_sbCombined,sent,singleProto,'token');"
+            "else sbLookup(_sbCombined,sent,'','phrase');}"
+            "function sbItemRangeEnter(sIdx,iIdx){if(!_sbItemDrag||_sbItemDrag.sIdx!==sIdx)return;"
+            "if(iIdx!==_sbItemDrag.end){_sbItemDrag.moved=true;_sbItemDrag.end=iIdx;"
+            "var lo=Math.min(_sbItemDrag.anchor,iIdx),hi=Math.max(_sbItemDrag.anchor,iIdx);"
+            "_sbPaintItemRange(sIdx,lo,hi);}}"
+            "function sbItemRangeDown(ev,sIdx,iIdx){"
+            "if(ev.button!==0)return;"
+            "if(ev.target&&ev.target.closest('.sb-tok-wrap,.sb-tok,.sb-tok-bar,.sb-tok-delim,.sb-conj-btn,button,a'))return;"
+            "ev.preventDefault();ev.stopPropagation();"
+            "sbItemHoverIn(sIdx,iIdx);"
+            "_sbClearNativeSelAndFocus();"
+            "document.body.classList.add('sb-dragging');"
+            "_sbDragPt={x:ev.clientX,y:ev.clientY};"
+            "if(_sbItemSel&&_sbItemSel.sIdx===sIdx&&_sbItemSel.lo<_sbItemSel.hi&&(iIdx===_sbItemSel.lo||iIdx===_sbItemSel.hi)){"
+            "var opp=(iIdx===_sbItemSel.lo)?_sbItemSel.hi:_sbItemSel.lo;"
+            "_sbItemDrag={sIdx:sIdx,anchor:opp,end:iIdx,moved:false,isResize:true};return;}"
+            "_sbTokDrag=null;_sbTokSel=null;_sbItemSel=null;"
+            "_sbItemDrag={sIdx:sIdx,anchor:iIdx,end:iIdx,moved:false,isResize:false};"
+            "_sbPaintItemRange(sIdx,iIdx,iIdx);}"
+            "function _sbPaintTokRange(sc,lo,hi){"
+            "_sbClearClasses();"
+            "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
+            "if(i>=lo&&i<=hi&&el.classList.contains('sb-tok-wrap')){"
+            "el.classList.add('sb-tok-selected');"
+            "if(lo<hi&&(i===lo||i===hi))el.classList.add('sb-tok-edge');}});}"
+            "function _sbCommitTokSelection(sc,lo,hi){"
+            "_sbItemDrag=null;_sbItemSel=null;_sbTokSel={sc:sc,lo:lo,hi:hi};"
+            "_sbPaintTokRange(sc,lo,hi);"
+            "var parts=[],singleProto='';"
+            "_sbTokItems(sc).forEach(function(el){var i=parseInt(el.dataset.tidx,10);"
+            "if(i>=lo&&i<=hi){parts.push(el.dataset.word||'');"
+            "if(lo===hi)singleProto=el.dataset.proto||'';}});"
+            "_sbCombined=parts.join('');"
+            "_sbClearNativeSelAndFocus();_sbSyncSelectionToHost(_sbCombined);"
+            # Omit sentence context on single-token clicks so Ichimoe Sentence Context resolves the individual token
+            "var sent='';"
+            "if(lo<hi&&sc.indexOf('s-')===0){"
+            "var sec=document.querySelector('.sb-sentence[data-sidx=\"'+sc.slice(2)+'\"]');"
+            "if(sec&&sec.dataset.sentence)sent=sec.dataset.sentence;}"
+            "sbLookup(_sbCombined,sent,lo===hi?singleProto:'',lo===hi?'token':'phrase');}"
+            "function sbTokRangeLeave(sc){}"
+            "function sbTokRangeEnter(sc,tIdx){if(!_sbTokDrag||_sbTokDrag.sc!==sc)return;"
+            "if(tIdx!==_sbTokDrag.end){_sbTokDrag.moved=true;_sbTokDrag.end=tIdx;"
+            "var lo=Math.min(_sbTokDrag.anchor,tIdx),hi=Math.max(_sbTokDrag.anchor,tIdx);"
+            "_sbPaintTokRange(sc,lo,hi);}}"
+            "function sbTokRangeDown(ev,sc,tIdx){"
+            "if(ev.button!==0)return;"
+            "ev.preventDefault();ev.stopPropagation();"
+            "sbTokHoverIn(sc,tIdx);"
+            "_sbClearNativeSelAndFocus();"
+            "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
+            "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
+            "_sbTokDrag={sc:sc,anchor:opp,end:tIdx,startEnd:tIdx,moved:false,isResize:true};return;}"
+            "_sbItemDrag=null;_sbItemSel=null;_sbTokSel=null;"
+            "_sbTokDrag={sc:sc,anchor:tIdx,end:tIdx,moved:false,isResize:false};"
+            "_sbPaintTokRange(sc,tIdx,tIdx);}"
+            "function _sbFinishDrag(){"
+            "var lastPt=_sbDragPt;"
+            "_sbStopAutoScroll();_sbDragPt=null;"
+            "document.body.classList.remove('sb-dragging');"
+            "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
+            "if(d.isResize){"
+            "if(d.moved&&d.end!==d.startEnd){"
+            "var rlo=Math.min(d.anchor,d.end),rhi=Math.max(d.anchor,d.end);"
+            "_sbCommitTokSelection(d.sc,rlo,rhi);}"
+            "else{_sbCommitTokSelection(d.sc,d.startEnd,d.startEnd);}"
+            "return;}"
+            "var lo=Math.min(d.anchor,d.end),hi=Math.max(d.anchor,d.end);"
+            "_sbCommitTokSelection(d.sc,lo,hi);return;}"
+            "if(_sbItemDrag){var it=_sbItemDrag;_sbItemDrag=null;"
+            "if(it.isResize&&!it.moved){_sbCommitItemSelection(it.sIdx,it.end,it.end);"
+            "if(lastPt)_sbSyncHoverAtPoint(lastPt.x,lastPt.y);return;}"
+            "var ilo=Math.min(it.anchor,it.end),ihi=Math.max(it.anchor,it.end);"
+            "_sbCommitItemSelection(it.sIdx,ilo,ihi);"
+            "if(lastPt)_sbSyncHoverAtPoint(lastPt.x,lastPt.y);}}"
+            "window.addEventListener('mousemove',function(ev){"
+            "if(!_sbItemDrag&&!_sbTokDrag)return;"
+            "if((ev.buttons&1)===0){_sbFinishDrag();return;}"
+            "if(_sbItemDrag){"
+            "_sbDragPt={x:ev.clientX,y:ev.clientY};"
+            "_sbSyncItemDragAtPointer();"
+            "_sbUpdateAutoScroll();}});"
+            "window.addEventListener('scroll',function(){"
+            "if(_sbItemDrag)_sbSyncItemDragAtPointer();},{passive:true});"
+            "document.addEventListener('dragstart',function(ev){"
+            "if(_sbItemDrag||_sbTokDrag)ev.preventDefault();});"
+            "window.addEventListener('mouseup',_sbFinishDrag);"
+            # Finish drag before clearing mirror hover so blur never re-applies hover at the last pointer position
+            "window.addEventListener('blur',function(){_sbFinishDrag();_sbClearMirrorHover();});"
+            "document.addEventListener('mouseleave',_sbClearMirrorHover);"
+            "document.addEventListener('mousedown',function(ev){"
+            "if(ev.button!==0)return;"
+            "var docEl=document.documentElement;"
+            "if(docEl&&((docEl.clientWidth>0&&ev.clientX>=docEl.clientWidth)||(docEl.clientHeight>0&&ev.clientY>=docEl.clientHeight)))return;"
+            "var tgt=ev.target&&ev.target.closest?ev.target:(ev.target&&ev.target.parentElement);"
+            "if(tgt&&tgt.closest('.sb-item-row,.sb-tcard-rail,.sb-tok,.sb-tok-bar,button,a'))return;"
+            "if(_sbItemSel||_sbTokSel||_sbCombined)sbRangeClear();});"
+            "document.addEventListener('keydown',function(e){"
+            "if(e.key==='Escape'){sbRangeClear();}"
+            "else if((e.ctrlKey||e.metaKey)&&(e.code==='KeyC'||e.key==='c'||e.key==='C')){"
+            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
+            "if(!sel&&_sbCombined){e.preventDefault();sbCopyText(_sbCombined);}}});"
+            "document.addEventListener('copy',function(e){"
+            "var sel=window.getSelection?window.getSelection().toString().trim():'';"
+            "if(!sel&&_sbCombined){e.preventDefault();"
+            "if(e.clipboardData&&e.clipboardData.setData){try{e.clipboardData.setData('text/plain',_sbCombined);}catch(err){}}"
+            "sbCopyText(_sbCombined);}});"
             "var _sbStickyRaf=0;"
             "function sbSetPinHeader(enabled){"
             "document.body.classList.toggle('sb-pin-enabled',!!enabled);"

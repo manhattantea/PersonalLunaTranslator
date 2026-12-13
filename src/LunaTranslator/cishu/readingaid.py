@@ -26,17 +26,13 @@ from myutils import jp_conjugator
 FONT_SIZE = 14  # Default base font size in px (10–28)
 LINE_HEIGHT = 1.5  # Default line spacing multiplier (1.0–2.5)
 SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of the popup
-# <~>
-# Default per-element font-scale multipliers for Ichimoe Sentence Context, matching
-# new config.json args under cishu.readingaid.args so users can size Japanese text,
-# furigana, glosses, translations, and headers independently instead of a flat resize.
-# <~>
-# define default scale constants:
-# FONT_JP_SCALE = 1.05 (range 0.50..2.50, Japanese word / piece column)
-# FONT_RUBY_SCALE = 0.60 (range 0.30..1.50, furigana ruby text)
-# FONT_GLOSS_SCALE = 1.00 (range 0.50..2.50, middle piece glosses)
-# FONT_TRANS_SCALE = 1.00 (range 0.50..2.50, right combined translation & header translation)
-# FONT_HEADER_SCALE = 1.00 (range 0.50..2.50, top context / selection header line)
+FONT_JP_SCALE = 1.05  # Default Japanese word / piece font scale (0.50–2.50)
+FONT_RUBY_SCALE = 0.60  # Default furigana (ruby) font scale (0.30–1.50)
+FONT_GLOSS_SCALE = 1.00  # Default piece gloss font scale (0.50–2.50)
+FONT_TRANS_SCALE = 1.00  # Default combined & header translation font scale (0.50–2.50)
+FONT_HEADER_SCALE = (
+    1.00  # Default top context / selection header font scale (0.50–2.50)
+)
 AUDIO_PLAYS_CONTEXT = False
 PREFETCH_SENTENCE = (
     True  # Pre-fetch active sentence clauses into _clause_cache in background
@@ -1252,20 +1248,21 @@ def _role(rows, i, spans):
     return "content"
 
 
-# <~>
-# Detects and strips pure ellipsis/dot sequences (e.g. "……", "......", "・・・", "‥") so
-# Ichimoe Sentence Context never parses decorative dots into breakdown rows or vertical Tategaki columns.
-# <~>
+_DOT_CHARS = frozenset("…⋯‥.・･｡")
+_GAP_DOT_RE = re.compile(r"[…⋯‥.・･]+")
+
+
 def _is_ellipsis_or_dots(text: str) -> bool:
-    # strip whitespace; return False if empty
-    # return True if every character is in ellipsis/dot set ("…", "⋯", "‥", ".", "・", "･", "｡") or whitespace
-    pass
+    s = (text or "").strip()
+    if not s:
+        return False
+    return all(ch in _DOT_CHARS or ch.isspace() for ch in s)
 
 
 def _strip_dots_from_gap(text: str) -> str:
-    # remove runs of ellipsis/dot characters ("…", "⋯", "‥", ".", "・", "･") from non-card gap text
-    # return stripped result (empty string if only dots/spaces remained)
-    pass
+    if not text:
+        return ""
+    return _GAP_DOT_RE.sub("", text).strip()
 
 
 def _split_rows(clause, cards):
@@ -1273,19 +1270,16 @@ def _split_rows(clause, cards):
     cursor = 0
     for idx, card in enumerate(cards):
         surface = card.get("surface") or ""
-        if not surface:
+        if not surface or _is_ellipsis_or_dots(surface):
             continue
-        # if _is_ellipsis_or_dots(surface): skip pure dot/ellipsis card without emitting a row
         found = clause.find(surface, cursor)
         if found < 0:
             continue
-        if cursor < found:
-            # skip appending gap row when _is_ellipsis_or_dots(clause[cursor:found]) is True
+        if cursor < found and not _is_ellipsis_or_dots(clause[cursor:found]):
             rows.append(_Row(cursor, found, clause[cursor:found]))
         rows.append(_Row(found, found + len(surface), surface, card=card, card_idx=idx))
         cursor = found + len(surface)
-    if cursor < len(clause):
-        # skip appending trailing gap row when _is_ellipsis_or_dots(clause[cursor:]) is True
+    if cursor < len(clause) and not _is_ellipsis_or_dots(clause[cursor:]):
         rows.append(_Row(cursor, len(clause), clause[cursor:]))
     return rows
 
@@ -2752,12 +2746,6 @@ def _select_best_alt(pairs, preferred_reading=None):
     return c
 
 
-# <~>
-# Repairs ichi.moe character-name splits and honorific-suffix mis-conjugations (e.g. 志貴くん
-# split into 志 "will" + 貴くん "貴い -> negative") using UniDic-MeCab proper-noun and suffix
-# boundaries before homograph disambiguation runs. Benefits both Sentence Breakdown and
-# Ichimoe Sentence Context because both share _reconcile_cards_with_mecab.
-# <~>
 _HONORIFIC_GLOSS = {
     "くん": "-kun (familiar honorific suffix)",
     "君": "-kun (familiar honorific suffix)",
@@ -2774,65 +2762,157 @@ _HONORIFIC_GLOSS = {
 
 
 def _is_mecab_proper_noun(tok) -> bool:
-    # return True if getattr(tok, "wordclass", "") == "名詞" and "固有名詞" in (getattr(tok, "info", None) or ())
-    return False
+    return getattr(tok, "wordclass", "") == "名詞" and "固有名詞" in (
+        getattr(tok, "info", None) or ()
+    )
 
 
 def _is_mecab_honorific(tok) -> bool:
-    # return True if getattr(tok, "word", "") in _HONORIFIC_GLOSS and getattr(tok, "wordclass", "") in ("接尾辞", "名詞")
-    return False
+    return getattr(tok, "word", "") in _HONORIFIC_GLOSS and getattr(
+        tok, "wordclass", ""
+    ) in ("接尾辞", "名詞")
 
 
 def _make_mecab_synthetic_card(tok, part_idx: int) -> dict:
-    # build standard ichi.moe card dict matching _parse_cards shape:
-    # surface=tok.word, reading=_to_hira((tok.kana or tok.word).strip()), base=tok.prototype or tok.word,
-    # conj=[], suffix="", parts=[], alts=[], has_alt_readings=False, part=part_idx
-    # if _is_mecab_honorific(tok):
-    # senses=[{"pos": "[suf]", "note": "", "gloss": _HONORIFIC_GLOSS[tok.word]}]
-    # else if _is_mecab_proper_noun(tok):
-    # pick gloss: "person name" if "人名" in info else ("place name" if "地名" in info else "proper name")
-    # senses=[{"pos": "[n]", "note": "", "gloss": gloss}]
-    # else:
-    # senses=[] (minimal fallback card when recovering a split name stem before an honorific)
-    return {}
+    word = getattr(tok, "word", "") or ""
+    kana = (getattr(tok, "kana", None) or word).strip()
+    proto = getattr(tok, "prototype", None) or word
+    info = getattr(tok, "info", None) or ()
+    if _is_mecab_honorific(tok):
+        senses = [{"pos": "[suf]", "note": "", "gloss": _HONORIFIC_GLOSS[word]}]
+    elif _is_mecab_proper_noun(tok):
+        if "人名" in info:
+            gloss = "person name"
+        elif "地名" in info:
+            gloss = "place name"
+        else:
+            gloss = "proper name"
+        senses = [{"pos": "[n]", "note": "", "gloss": gloss}]
+    else:
+        senses = []
+    return {
+        "surface": word,
+        "reading": _to_hira(kana),
+        "base": proto,
+        "senses": senses,
+        "conj": [],
+        "suffix": "",
+        "parts": [],
+        "alts": [],
+        "has_alt_readings": False,
+        "part": part_idx,
+    }
 
 
 def _repair_proper_noun_and_honorific_splits(clause, cards, tok_spans):
-    # compute forward char spans (c_idx, c_start, c_end) for each card in cards against clause
-    # mark violated card indices (set of c_idx):
-    #   Rule 1 (proper-noun boundary cut): for each (ts, te, tok) in tok_spans where _is_mecab_proper_noun(tok) and len(tok.word) >= 2:
-    #     find all cards overlapping (ts, te)
-    #     if any overlapping card starts strictly inside (ts, te) or ends strictly inside (ts, te):
-    #       add all overlapping card indices to violated
-    #   Rule 2 (honorific swallowed into bogus conjugation or proper-noun tail): for each (ts, te, tok) in tok_spans where _is_mecab_honorific(tok):
-    #     find card (c_idx, cs, ce) where cs < ts and ce == te
-    #     if found and (card has non-empty conj OR any tok in tok_spans overlapping [cs, ts) is _is_mecab_proper_noun):
-    #       add c_idx to violated
-    # if violated is empty, return cards unchanged
+    card_spans = []
+    span_by_cidx = {}
+    cursor = 0
+    for c_idx, card in enumerate(cards):
+        surf = card.get("surface") or ""
+        if not surf:
+            continue
+        idx = clause.find(surf, cursor)
+        if idx >= 0:
+            end = idx + len(surf)
+            card_spans.append((c_idx, idx, end))
+            span_by_cidx[c_idx] = (idx, end)
+            cursor = end
 
-    # merge contiguous violated card indices into [lo_c, hi_c] clusters
-    # for each cluster [lo_c, hi_c] spanning [cluster_start, cluster_end):
-    # collect all (ts, te, tok) in tok_spans overlapping [cluster_start, cluster_end)
-    # verify exact contiguous coverage (first ts == cluster_start, last te == cluster_end, sum(te-ts) == cluster_end - cluster_start)
-    # if exact coverage fails: keep original cards[lo_c : hi_c + 1] untouched
-    # else: for each (ts, te, tok) in covered MeCab tokens:
-    # if an original card in cards[lo_c : hi_c + 1] matches exact span (ts, te) AND is neither violated-proper-noun nor bogus-conj honorific:
-    # keep that original card
-    # else: emit _make_mecab_synthetic_card(tok, part_idx=cards[lo_c].get("part", 0))
-    # return repaired card list
-    return cards
+    violated = set()
+    for ts, te, tok in tok_spans:
+        if not (
+            _is_mecab_proper_noun(tok) and len(getattr(tok, "word", "") or "") >= 2
+        ):
+            continue
+        overlapping = [
+            (c_idx, cs, ce) for c_idx, cs, ce in card_spans if cs < te and ce > ts
+        ]
+        if any((ts < cs < te) or (ts < ce < te) for _, cs, ce in overlapping):
+            for c_idx, _, _ in overlapping:
+                violated.add(c_idx)
+
+    for ts, te, tok in tok_spans:
+        if not _is_mecab_honorific(tok):
+            continue
+        for c_idx, cs, ce in card_spans:
+            if cs < ts and ce == te:
+                has_conj = bool(cards[c_idx].get("conj"))
+                has_proper_prefix = any(
+                    _is_mecab_proper_noun(t)
+                    for a, b, t in tok_spans
+                    if a < ts and b > cs
+                )
+                if has_conj or has_proper_prefix:
+                    violated.add(c_idx)
+                break
+
+    if not violated:
+        return cards
+
+    clusters = []
+    for c_idx in sorted(violated):
+        if (
+            clusters
+            and c_idx == clusters[-1][1] + 1
+            and span_by_cidx[c_idx][0] == span_by_cidx[clusters[-1][1]][1]
+        ):
+            clusters[-1][1] = c_idx
+        else:
+            clusters.append([c_idx, c_idx])
+
+    cluster_map = {lo_c: hi_c for lo_c, hi_c in clusters}
+    repaired = []
+    i = 0
+    n = len(cards)
+    while i < n:
+        if i not in cluster_map:
+            repaired.append(cards[i])
+            i += 1
+            continue
+        lo_c = i
+        hi_c = cluster_map[i]
+        cluster_start = span_by_cidx[lo_c][0]
+        cluster_end = span_by_cidx[hi_c][1]
+        covered = [
+            (ts, te, tok)
+            for ts, te, tok in tok_spans
+            if ts < cluster_end and te > cluster_start
+        ]
+        if (
+            not covered
+            or covered[0][0] != cluster_start
+            or covered[-1][1] != cluster_end
+            or sum(te - ts for ts, te, _ in covered) != cluster_end - cluster_start
+        ):
+            repaired.extend(cards[lo_c : hi_c + 1])
+            i = hi_c + 1
+            continue
+
+        orig_by_span = {
+            span_by_cidx[ci]: cards[ci]
+            for ci in range(lo_c, hi_c + 1)
+            if ci in span_by_cidx
+        }
+        part_idx = cards[lo_c].get("part", 0)
+        for ts, te, tok in covered:
+            orig = orig_by_span.get((ts, te))
+            if (
+                orig is not None
+                and not _is_mecab_proper_noun(tok)
+                and not (_is_mecab_honorific(tok) and orig.get("conj"))
+            ):
+                repaired.append(orig)
+            else:
+                repaired.append(_make_mecab_synthetic_card(tok, part_idx=part_idx))
+        i = hi_c + 1
+    return repaired
 
 
 def _reconcile_cards_with_mecab(clause, cards, mecab_tokens=None):
     if not clause or not cards:
         return cards
 
-    # <~>
-    # Always loads UniDic-MeCab tokens (instead of skipping when no homograph alternatives exist)
-    # so Phase A can repair split proper nouns and honorific mis-conjugations before Phase B
-    # disambiguates homograph readings.
-    # <~>
-    # remove the early-return gate that skipped reconciliation when no card had has_alt_readings
     if mecab_tokens is None:
         try:
             import gobject
@@ -2859,9 +2939,11 @@ def _reconcile_cards_with_mecab(clause, cards, mecab_tokens=None):
             tok_spans.append((idx, end, tok))
             pos = end
 
-    # Phase A: repair split proper nouns and swallowed honorific suffixes before homograph matching
-    # cards = _repair_proper_noun_and_honorific_splits(clause, cards, tok_spans)
-    # if not any(c.get("has_alt_readings") and len(c.get("alts") or ()) > 1 for c in cards): return cards
+    cards = _repair_proper_noun_and_honorific_splits(clause, cards, tok_spans)
+    if not any(
+        c.get("has_alt_readings") and len(c.get("alts") or ()) > 1 for c in cards
+    ):
+        return cards
 
     reconciled = []
     cursor = 0
@@ -2948,52 +3030,128 @@ def _parse_cards(page):
 # The dictionary
 # --------------------------------------------------------------------------- #
 _LABEL = '<span style="opacity:.55;font-size:.82em;display:inline-block;min-width:4.2em;">{} </span>'
-# <~>
-# Upgrades the top-right font control bar in Ichimoe Sentence Context to include an inline
-# "Aa" individual size settings popover alongside A- / A+, driving CSS variables on .lunabare
-# (--ra-fs, --ra-jp-scale, --ra-ruby-scale, --ra-gloss-scale, --ra-trans-scale, --ra-header-scale).
-# Keeps the outer float-right span + script structure compatible with _STRIP_FONT_CTL_RE in sentencebreakdown.py.
-# <~>
+# Keep zero nested <span> tags inside the outer float-right <span> so _STRIP_FONT_CTL_RE in sentencebreakdown.py strips it cleanly
 _FONT_CTL = (
     '<span style="float:right;user-select:none;font-size:11px;opacity:.55;">'
-    # render compact "Aa" button toggling the inline size settings popover (located top-right below the button bar)
-    # render existing A- and A+ quick base-size buttons
-    # inside the popover (initially hidden, anchored top-right below button bar, solid theme-aware surface via light/dark CSS and z-index 50):
-    # IMPORTANT: use zero nested <span> tags inside this outer <span> (use <div>, <a>, <b>) so _STRIP_FONT_CTL_RE in sentencebreakdown.py cleanly strips the whole bar in classic phrase blocks
-    # 6 rows with label + "-" button + current value readout + "+" button:
-    # Base (px): --ra-fs (10..28, step 1)
-    # Japanese: --ra-jp-scale (0.50..2.50, step 0.05)
-    # Furigana: --ra-ruby-scale (0.30..1.50, step 0.05)
-    # Gloss: --ra-gloss-scale (0.50..2.50, step 0.05)
-    # Translation: --ra-trans-scale (0.50..2.50, step 0.05)
-    # Header: --ra-header-scale (0.50..2.50, step 0.05)
-    # bottom row with "Reset" button restoring all values to data-base-* defaults from config.json
-    '<a href="javascript:void(0)" onclick="lunabareAdj(-1)" '
-    'style="color:inherit;text-decoration:none;padding:0 4px;" title="Smaller font">A-</a>'
-    '<a href="javascript:void(0)" onclick="lunabareAdj(1)" '
-    'style="color:inherit;text-decoration:none;padding:0 4px;" title="Larger font">A+</a>'
+    "<style>"
+    '.lunabare>span[style*="opacity:.55"]{position:relative;opacity:1 !important;}'
+    ".ra-fctl-bar{display:inline-flex;align-items:center;gap:1px;opacity:.55;transition:opacity .12s;}"
+    ".ra-fctl-bar:hover,.ra-fctl-open .ra-fctl-bar{opacity:.95;}"
+    ".ra-fctl-btn{color:inherit;text-decoration:none;padding:0 4px;cursor:pointer;border-radius:3px;}"
+    ".ra-fctl-btn:hover{background:rgba(128,128,128,.18);}"
+    ".ra-fctl-pop{display:none;position:absolute;top:100%;right:0;margin-top:4px;z-index:50;"
+    "min-width:210px;padding:8px 10px;border-radius:6px;background:#ffffff;color:#1e2329;"
+    "border:1px solid #d0d7de;box-shadow:0 6px 18px rgba(0,0,0,.18);font-size:12px;line-height:1.35;text-align:left;}"
+    "@media (prefers-color-scheme:dark){.ra-fctl-pop{background:#232730;color:#e6eaf0;"
+    "border-color:#3a4150;box-shadow:0 6px 18px rgba(0,0,0,.45);}}"
+    ".ra-fctl-open .ra-fctl-pop{display:block;}"
+    ".ra-fctl-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 0;}"
+    ".ra-fctl-lbl{flex:1 1 auto;white-space:nowrap;}"
+    ".ra-fctl-ctl{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;}"
+    ".ra-fctl-step{display:inline-block;min-width:20px;text-align:center;padding:1px 4px;border-radius:3px;"
+    "border:1px solid rgba(128,128,128,.35);color:inherit;text-decoration:none;font-weight:600;}"
+    ".ra-fctl-step:hover{background:rgba(128,128,128,.18);}"
+    ".ra-fctl-val{display:inline-block;min-width:34px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;}"
+    ".ra-fctl-foot{display:flex;justify-content:flex-end;margin-top:6px;padding-top:5px;"
+    "border-top:1px solid rgba(128,128,128,.22);}"
+    ".ra-fctl-reset{padding:2px 8px;border-radius:3px;border:1px solid rgba(128,128,128,.35);"
+    "color:inherit;text-decoration:none;font-size:11px;}"
+    ".ra-fctl-reset:hover{background:rgba(128,128,128,.18);}"
+    "</style>"
+    '<div class="ra-fctl-bar">'
+    '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareTogglePop(this)" title="Font size settings">Aa</a>'
+    '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareAdj(-1)" title="Smaller font">A-</a>'
+    '<a href="javascript:void(0)" class="ra-fctl-btn" onclick="event.stopPropagation();lunabareAdj(1)" title="Larger font">A+</a>'
+    "</div>"
+    '<div class="ra-fctl-pop" onclick="event.stopPropagation()">'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Base (px)</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'fs\',-1)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="fs"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'fs\',1)">+</a></div></div>'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Japanese</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'jp\',-0.05)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="jp"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'jp\',0.05)">+</a></div></div>'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Furigana</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'ruby\',-0.05)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="ruby"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'ruby\',0.05)">+</a></div></div>'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Gloss</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'gloss\',-0.05)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="gloss"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'gloss\',0.05)">+</a></div></div>'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Translation</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'trans\',-0.05)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="trans"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'trans\',0.05)">+</a></div></div>'
+    '<div class="ra-fctl-row"><div class="ra-fctl-lbl">Header</div><div class="ra-fctl-ctl">'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'header\',-0.05)">-</a>'
+    '<b class="ra-fctl-val" data-ra-val="header"></b>'
+    '<a href="javascript:void(0)" class="ra-fctl-step" onclick="lunabareStep(\'header\',0.05)">+</a></div></div>'
+    '<div class="ra-fctl-foot"><a href="javascript:void(0)" class="ra-fctl-reset" onclick="lunabareResetSizes()">Reset</a></div>'
+    "</div>"
     "</span>"
     "<script>"
-    # load/save per-element overrides in localStorage keyed by "lunabare_sizes_v1" (resetting when base config defaults change)
-    # apply all 6 CSS custom properties onto .lunabare element (and update popover readouts)
-    # close popover on outside click or Escape key
-    "function lunabareApply(d){"
-    "var el=document.querySelector('.lunabare');if(!el)return;"
-    "var base=parseInt(el.getAttribute('data-base-fs'))||14;"
-    "var prevBase=parseInt(localStorage.getItem('lunabare_base_fs'));"
-    "if(prevBase!==base){localStorage.setItem('lunabare_base_fs',base);localStorage.removeItem('lunabare_fs');}"
-    "var saved=parseInt(localStorage.getItem('lunabare_fs'))||base;"
-    "if(d){saved=Math.max(10,Math.min(28,saved+d));localStorage.setItem('lunabare_fs',saved);}"
-    "el.style.fontSize=saved+'px';"
-    "}"
-    "function lunabareAdj(d){lunabareApply(d);}"
-    "lunabareApply(0);"
+    "(function(){"
+    "var KEY='lunabare_sizes_v1';"
+    "var SPEC={fs:[10,28,true,'--ra-fs'],jp:[0.5,2.5,false,'--ra-jp-scale'],"
+    "ruby:[0.3,1.5,false,'--ra-ruby-scale'],gloss:[0.5,2.5,false,'--ra-gloss-scale'],"
+    "trans:[0.5,2.5,false,'--ra-trans-scale'],header:[0.5,2.5,false,'--ra-header-scale']};"
+    "function clamp(k,v){var s=SPEC[k],n=Number(v);if(isNaN(n))n=s[0];"
+    "n=Math.max(s[0],Math.min(s[1],n));return s[2]?Math.round(n):Math.round(n*100)/100;}"
+    "function readBase(el){return {"
+    "fs:clamp('fs',el.getAttribute('data-base-fs')||14),"
+    "jp:clamp('jp',el.getAttribute('data-base-jp')||1.05),"
+    "ruby:clamp('ruby',el.getAttribute('data-base-ruby')||0.6),"
+    "gloss:clamp('gloss',el.getAttribute('data-base-gloss')||1),"
+    "trans:clamp('trans',el.getAttribute('data-base-trans')||1),"
+    "header:clamp('header',el.getAttribute('data-base-header')||1)};}"
+    "function loadState(base){var st=null;"
+    "try{st=JSON.parse(localStorage.getItem(KEY)||'null');}catch(e){st=null;}"
+    "if(!st||!st.base||!st.cur||JSON.stringify(st.base)!==JSON.stringify(base)){"
+    "st={base:base,cur:Object.assign({},base)};"
+    "try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}"
+    "var cur={};for(var k in SPEC){cur[k]=clamp(k,st.cur[k]!=null?st.cur[k]:base[k]);}"
+    "return {base:base,cur:cur};}"
+    "function renderAll(cur){"
+    "document.querySelectorAll('.lunabare').forEach(function(el){"
+    "el.style.fontSize=cur.fs+'px';"
+    "for(var k in SPEC){el.style.setProperty(SPEC[k][3],SPEC[k][2]?(cur[k]+'px'):cur[k].toFixed(2));}"
+    "el.querySelectorAll('[data-ra-val]').forEach(function(b){"
+    "var k=b.getAttribute('data-ra-val');"
+    "if(SPEC[k])b.textContent=SPEC[k][2]?(cur[k]+'px'):cur[k].toFixed(2);});});}"
+    "function firstEl(){return document.querySelector('.lunabare');}"
+    "window.lunabareApply=function(d){var el=firstEl();if(!el)return;"
+    "var st=loadState(readBase(el));"
+    "if(d){st.cur.fs=clamp('fs',st.cur.fs+d);try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}"
+    "renderAll(st.cur);};"
+    "window.lunabareAdj=function(d){window.lunabareApply(d);};"
+    "window.lunabareStep=function(k,d){var el=firstEl();if(!el||!SPEC[k])return;"
+    "var st=loadState(readBase(el));"
+    "st.cur[k]=clamp(k,st.cur[k]+d);"
+    "try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}"
+    "renderAll(st.cur);};"
+    "window.lunabareResetSizes=function(){var el=firstEl();if(!el)return;"
+    "var base=readBase(el),st={base:base,cur:Object.assign({},base)};"
+    "try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}"
+    "renderAll(st.cur);};"
+    "window.lunabareClosePop=function(){"
+    "document.querySelectorAll('.ra-fctl-open').forEach(function(n){n.classList.remove('ra-fctl-open');});};"
+    "window.lunabareTogglePop=function(btn){"
+    "var host=btn&&btn.closest?btn.closest('span'):null;if(!host)return;"
+    "var wasOpen=host.classList.contains('ra-fctl-open');"
+    "window.lunabareClosePop();"
+    "if(!wasOpen)host.classList.add('ra-fctl-open');};"
+    "if(!window._lunabarePopBound){window._lunabarePopBound=true;"
+    "document.addEventListener('click',function(){window.lunabareClosePop();});"
+    "document.addEventListener('keydown',function(e){if(e.key==='Escape')window.lunabareClosePop();});}"
+    "window.lunabareApply(0);"
+    "})();"
     "</script>"
 )
 
 
-# update _RT_STYLE to use var(--ra-ruby-scale, 0.6) so furigana scales independently of Japanese base text
-_RT_STYLE = "font-size:.6em;opacity:.8;"
+_RT_STYLE = "font-size:calc(1em * var(--ra-ruby-scale, 0.6));opacity:.8;"
 
 
 def _is_kanji(ch: str) -> bool:
@@ -3100,19 +3258,40 @@ def _wrap_open(
     font_size=FONT_SIZE,
     line_height=LINE_HEIGHT,
     show_font_buttons=SHOW_FONT_BUTTONS,
-    jp_scale=1.05,
-    ruby_scale=0.60,
-    gloss_scale=1.00,
-    trans_scale=1.00,
-    header_scale=1.00,
+    jp_scale=FONT_JP_SCALE,
+    ruby_scale=FONT_RUBY_SCALE,
+    gloss_scale=FONT_GLOSS_SCALE,
+    trans_scale=FONT_TRANS_SCALE,
+    header_scale=FONT_HEADER_SCALE,
 ):
     ctl = _FONT_CTL if show_font_buttons else ""
-    # seed CSS custom properties (--ra-fs, --ra-jp-scale, --ra-ruby-scale, --ra-gloss-scale, --ra-trans-scale, --ra-header-scale)
-    # and matching data-base-* attributes on .lunabare so inline Aa popover and config.json stay in sync
+    base_css = (
+        "<style>"
+        ".lunabare .ra-head{font-size:calc(1em * var(--ra-header-scale, 1));}"
+        ".lunabare .ra-jp{font-size:calc(1.15em * var(--ra-jp-scale, 1.05));}"
+        ".lunabare .ra-gloss{font-size:calc(1em * var(--ra-gloss-scale, 1));}"
+        ".lunabare .ra-trans{font-size:calc(1em * var(--ra-trans-scale, 1));}"
+        "</style>"
+    )
     return (
-        '<div class="lunabare" data-base-fs="{fs}" '
-        'style="padding:6px 8px;font-size:{fs}px;line-height:{lh};">{ctl}'
-    ).format(fs=font_size, lh=line_height, ctl=ctl)
+        '<div class="lunabare" data-base-fs="{fs}" data-base-jp="{jp:.2f}" '
+        'data-base-ruby="{rb:.2f}" data-base-gloss="{gl:.2f}" '
+        'data-base-trans="{tr:.2f}" data-base-header="{hd:.2f}" '
+        'style="position:relative;padding:6px 8px;font-size:{fs}px;line-height:{lh};'
+        "--ra-fs:{fs}px;--ra-jp-scale:{jp:.2f};--ra-ruby-scale:{rb:.2f};"
+        '--ra-gloss-scale:{gl:.2f};--ra-trans-scale:{tr:.2f};--ra-header-scale:{hd:.2f};">'
+        "{css}{ctl}"
+    ).format(
+        fs=font_size,
+        lh=line_height,
+        jp=jp_scale,
+        rb=ruby_scale,
+        gl=gloss_scale,
+        tr=trans_scale,
+        hd=header_scale,
+        css=base_css,
+        ctl=ctl,
+    )
 
 
 class MyCishu(cishubase):
@@ -3151,7 +3330,21 @@ class MyCishu(cishubase):
                 return max(1.0, min(2.5, float(raw)))
             except (TypeError, ValueError):
                 return default
-        # clamp float scale keys: font_ruby_scale in [0.30, 1.50]; font_jp_scale, font_gloss_scale, font_trans_scale, font_header_scale in [0.50, 2.50]
+        if key == "font_ruby_scale":
+            try:
+                return max(0.30, min(1.50, float(raw)))
+            except (TypeError, ValueError):
+                return default
+        if key in (
+            "font_jp_scale",
+            "font_gloss_scale",
+            "font_trans_scale",
+            "font_header_scale",
+        ):
+            try:
+                return max(0.50, min(2.50, float(raw)))
+            except (TypeError, ValueError):
+                return default
         if isinstance(default, bool):
             return bool(raw)
         return raw
@@ -3171,11 +3364,15 @@ class MyCishu(cishubase):
             return AUDIO_PLAYS_CONTEXT
 
     def _wrap_open(self):
-        # pass all 5 clamped per-element font scales (font_jp_scale, font_ruby_scale, font_gloss_scale, font_trans_scale, font_header_scale) from self._opt(...) to _wrap_open
         return _wrap_open(
             font_size=self._opt("font_size", FONT_SIZE),
             line_height=self._opt("line_height", LINE_HEIGHT),
             show_font_buttons=self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
+            jp_scale=self._opt("font_jp_scale", FONT_JP_SCALE),
+            ruby_scale=self._opt("font_ruby_scale", FONT_RUBY_SCALE),
+            gloss_scale=self._opt("font_gloss_scale", FONT_GLOSS_SCALE),
+            trans_scale=self._opt("font_trans_scale", FONT_TRANS_SCALE),
+            header_scale=self._opt("font_header_scale", FONT_HEADER_SCALE),
         )
 
     def result_cache_key(self, word, sentence=None, offset=None):
@@ -3186,13 +3383,17 @@ class MyCishu(cishubase):
         if spoken:
             self._last_context_text = spoken
             self._set_audio_target(word, sentence, spoken, offset=offset)
-        # include the 5 font_*_scale self._opt(...) values in the cache key tuple alongside font_size/line_height
         return (
             word,
             sentence,
             offset,
             self._opt("font_size", FONT_SIZE),
             self._opt("line_height", LINE_HEIGHT),
+            self._opt("font_jp_scale", FONT_JP_SCALE),
+            self._opt("font_ruby_scale", FONT_RUBY_SCALE),
+            self._opt("font_gloss_scale", FONT_GLOSS_SCALE),
+            self._opt("font_trans_scale", FONT_TRANS_SCALE),
+            self._opt("font_header_scale", FONT_HEADER_SCALE),
             self._opt("show_font_buttons", SHOW_FONT_BUTTONS),
             self._opt("audio_plays_context", AUDIO_PLAYS_CONTEXT),
             self._opt("bridge_writing", BRIDGE_WRITING),
@@ -4241,8 +4442,13 @@ class MyCishu(cishubase):
             )
         jp = "".join(parts)
         en = tr.get("".join(c["surface"] for c in cards[L : R + 1]), "")
-        return '<div style="margin-top:4px;opacity:.9;">{}{}{}</div>'.format(
-            _LABEL.format("context"), jp, " → " + html.escape(en) if en else ""
+        return (
+            '<div class="ra-head" style="margin-top:4px;opacity:.9;">'
+            '{}<span class="ra-jp" style="font-size:calc(1em * var(--ra-jp-scale, 1.05));">{}</span>{}</div>'
+        ).format(
+            _LABEL.format("context"),
+            jp,
+            ' → <span class="ra-trans">{}</span>'.format(html.escape(en)) if en else "",
         )
 
     # ---------------- renderers ----------------
@@ -4267,24 +4473,14 @@ class MyCishu(cishubase):
         tr = self._translate([context_text] if context_text else [])
         self._remember_tts(word, sentence, context_text or p, offset=offset)
 
-        # <~>
-        # Wraps single-word, particle, and selection headers/glosses with .ra-head, .ra-jp,
-        # .ra-trans, and .ra-gloss so the "Aa" font-scale controls resize every readingaid view,
-        # not only multi-token bridge cards.
-        # <~>
-        # in _render_particle, _render_word, _render_selection, and _context_html:
-        # tag header wrapper div with class="ra-head" (font-size calc(1em * var(--ra-header-scale, 1))),
-        # main Japanese headword with class="ra-jp" (calc(1.15em * var(--ra-jp-scale, 1.05))),
-        # translation spans with class="ra-trans" (calc(1em * var(--ra-trans-scale, 1))),
-        # and gloss/means lines with class="ra-gloss" (calc(1em * var(--ra-gloss-scale, 1)))
         out = [self._wrap_open()]
         out.append(
-            '<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p))
+            '<div class="ra-head"><b class="ra-jp">{}</b></div>'.format(html.escape(p))
         )
         senses = cards[lo].get("senses") or []
         if senses:
             out.append(
-                "<div>{}{}</div>".format(
+                '<div class="ra-gloss">{}{}</div>'.format(
                     _LABEL.format("means"), self._senses_html(senses, limit=2)
                 )
             )
@@ -4306,20 +4502,22 @@ class MyCishu(cishubase):
 
         out = [self._wrap_open()]
         head_tok = _ruby_html(c["surface"], c.get("reading", ""))
-        head = '<b style="font-size:1.15em">{}</b>'.format(head_tok)
+        head = '<b class="ra-jp">{}</b>'.format(head_tok)
         head += _verb_badge_html(_verb_class(c))
         head += _conj_button_html(c)
         if en:
-            head += " → <b>{}</b>".format(html.escape(en))
-        out.append("<div>{}</div>".format(head))
+            head += ' → <b class="ra-trans">{}</b>'.format(html.escape(en))
+        out.append('<div class="ra-head">{}</div>'.format(head))
 
         form = self._form_html(c)
         if form:
-            out.append("<div>{}{}</div>".format(_LABEL.format("form"), form))
+            out.append(
+                '<div class="ra-gloss">{}{}</div>'.format(_LABEL.format("form"), form)
+            )
         if c["senses"]:
             label = "base" if (c["conj"] or c["parts"]) else "means"
             out.append(
-                "<div>{}{}</div>".format(
+                '<div class="ra-gloss">{}{}</div>'.format(
                     _LABEL.format(label), self._senses_html(c["senses"])
                 )
             )
@@ -4340,16 +4538,16 @@ class MyCishu(cishubase):
 
         out = [self._wrap_open()]
         head_html = _ruby_align_cards(word, cards[lo : hi + 1])
-        head = '<b style="font-size:1.15em">{}</b>'.format(head_html)
+        head = '<b class="ra-jp">{}</b>'.format(head_html)
         if en:
-            head += " → <b>{}</b>".format(html.escape(en))
-        out.append("<div>{}</div>".format(head))
+            head += ' → <b class="ra-trans">{}</b>'.format(html.escape(en))
+        out.append('<div class="ra-head">{}</div>'.format(head))
 
         for c in cards[lo : hi + 1]:
             if _is_particle(c):
                 if c.get("senses"):
                     out.append(
-                        '<div style="font-size:.9em;opacity:.85;"><b>{}</b> — {}</div>'.format(
+                        '<div class="ra-gloss" style="font-size:calc(0.9em * var(--ra-gloss-scale, 1));opacity:.85;"><b>{}</b> — {}</div>'.format(
                             html.escape(c["surface"]),
                             self._senses_html(c["senses"], limit=1),
                         )
@@ -4362,7 +4560,11 @@ class MyCishu(cishubase):
                 piece = "<b>{}</b>{}{}".format(html.escape(c["surface"]), vbadge, cbtn)
                 if form:
                     piece += " — " + form
-                out.append('<div style="font-size:.9em;">{}</div>'.format(piece))
+                out.append(
+                    '<div class="ra-gloss" style="font-size:calc(0.9em * var(--ra-gloss-scale, 1));">{}</div>'.format(
+                        piece
+                    )
+                )
 
         out.append(self._context_html(cards, L, R, lo, hi, tr))
         out.append("</div>")
@@ -4375,9 +4577,8 @@ class MyCishu(cishubase):
             row = rows[ri]
             under = ri in focus_rows
             if row.card is None:
-                # clean dot/ellipsis sequences via _strip_dots_from_gap(row.surface) so stray dots never render in JP column
-                surf = row.surface
-                if not surf.strip():
+                surf = _strip_dots_from_gap(row.surface)
+                if not surf:
                     continue
                 parts.append(_ruby_html(surf, "", underline=under))
             else:
@@ -4466,41 +4667,30 @@ class MyCishu(cishubase):
             '<div class="{cls}" data-base-writing="{w}">'
             "<style>"
             ".bc-list{{margin-top:6px;}}"
-            ".bc-row{{display:flex;align-items:stretch;gap:10px;padding:5px 4px;border-bottom:1px solid rgba(128,128,128,.12);}}"
+            ".bc-row{{display:flex;align-items:stretch;gap:10px;padding:5px 4px;border-bottom:1px solid rgba(128,128,128,.12);transition:background .1s;}}"
             ".bc-row:last-child{{border-bottom:none;}}"
+            ".bc-row:hover{{background:rgba(128,128,128,.10);border-radius:4px;}}"
             ".bc-tate-head{{display:none;}}"
             ".bc-pieces{{display:table;border-collapse:collapse;flex:0 1 auto;}}"
             ".bc-piece{{display:table-row;}}"
-            ".bc-p-jp{{display:table-cell;white-space:nowrap;vertical-align:top;padding:2px 12px 2px 0;}}"
-            ".bc-p-en{{display:table-cell;vertical-align:top;padding:2px 0;word-wrap:break-word;}}"
-            ".bc-piece-prt .bc-p-jp{{padding-left:8px;opacity:.82;font-size:.94em;}}"
-            ".bc-piece-prt .bc-p-en{{opacity:.74;font-style:italic;font-size:.92em;}}"
+            ".bc-p-jp{{display:table-cell;white-space:nowrap;vertical-align:top;padding:2px 12px 2px 0;font-size:calc(1em * var(--ra-jp-scale, 1.05));}}"
+            ".bc-p-en{{display:table-cell;vertical-align:top;padding:2px 0;word-wrap:break-word;font-size:calc(1em * var(--ra-gloss-scale, 1));}}"
+            ".bc-piece-prt .bc-p-jp{{padding-left:8px;opacity:.82;font-size:calc(0.94em * var(--ra-jp-scale, 1.05));}}"
+            ".bc-piece-prt .bc-p-en{{opacity:.74;font-style:italic;font-size:calc(0.92em * var(--ra-gloss-scale, 1));}}"
             ".bc-merge{{display:flex;align-items:center;gap:6px;margin-left:4px;flex:1 1 130px;min-width:105px;}}"
             ".bc-bracket{{width:7px;align-self:stretch;margin:3px 0;border-right:1.5px solid rgba(128,128,128,.38);border-top:1.5px solid rgba(128,128,128,.3);border-bottom:1.5px solid rgba(128,128,128,.3);border-radius:0 4px 4px 0;flex-shrink:0;}}"
             ".bc-arrow{{opacity:.55;flex-shrink:0;font-size:.92em;}}"
-            ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;}}"
-            # <~>
-            # Wires individual CSS font-size scales onto bridge columns, header elements, and
-            # replaces the confusing cross-row target hover (.bc-link-hi) with a clean self-row
-            # hover highlight so hovering a card highlights that exact card.
-            # <~>
-            # apply font-size calc(1em * var(--ra-jp-scale, 1.05)) to .bc-p-jp and .bc-tategaki .bc-jp-tok
-            # apply font-size calc(0.94em * var(--ra-jp-scale, 1.05)) to .bc-piece-prt .bc-p-jp
-            # apply font-size calc(1em * var(--ra-gloss-scale, 1)) to .bc-p-en (and 0.92em * var(--ra-gloss-scale, 1) for particle glosses)
-            # apply font-size calc(1em * var(--ra-trans-scale, 1)) to .bc-merged-en and .ra-trans header translation spans
-            # apply font-size calc(1em * var(--ra-header-scale, 1)) to .ra-head top header / context line wrappers
-            # replace .bc-row.bc-link-hi with direct self-row hover: .bc-row:hover{background:rgba(128,128,128,.10);border-radius:4px;} and transition:background .1s on .bc-row
-            ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:4px;}}"
+            ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;font-size:calc(1em * var(--ra-trans-scale, 1));}}"
             ".bc-tategaki .bc-row{{display:flex;align-items:stretch;gap:10px;padding:6px 4px;}}"
             ".bc-tategaki .bc-tate-head{{display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 auto;min-width:3.4em;padding-right:8px;border-right:1px solid rgba(128,128,128,.16);}}"
             # line-height 1.65 prevents ruby overlap across wrapped vertical columns; max-height 7.5em avoids tall narrow poles
-            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;display:inline-block;line-height:1.65;max-height:7.5em;}}"
+            ".bc-tategaki .bc-jp-tok{{writing-mode:vertical-rl;text-orientation:upright;display:inline-block;line-height:1.65;max-height:7.5em;font-size:calc(1em * var(--ra-jp-scale, 1.05));}}"
             ".bc-tategaki .bc-pieces{{display:flex;flex-direction:column;justify-content:center;gap:3px;flex:0 1 auto;}}"
             ".bc-tategaki .bc-p-jp{{display:none;}}"
             ".bc-tategaki .bc-piece{{display:block;}}"
             ".bc-tategaki .bc-p-en{{display:inline;padding:0;}}"
             ".bc-tategaki .bc-piece-prt{{padding-left:8px;}}"
-            ".bc-tategaki .bc-piece-prt .bc-p-en{{opacity:.74;font-style:italic;font-size:.92em;}}"
+            ".bc-tategaki .bc-piece-prt .bc-p-en{{opacity:.74;font-style:italic;font-size:calc(0.92em * var(--ra-gloss-scale, 1));}}"
             "</style>".format(cls=root_cls, w=html.escape(writing, quote=True))
         )
 
@@ -4517,15 +4707,20 @@ class MyCishu(cishubase):
 
         if is_partial:
             head_jp = _ruby_align_cards(sel_text, cards[lo : hi + 1])
-            head_en = " → <b>{}</b>".format(html.escape(sel_en)) if sel_en else ""
+            head_en = (
+                ' → <b class="ra-trans">{}</b>'.format(html.escape(sel_en))
+                if sel_en
+                else ""
+            )
             out.append(
-                '<div>{}<b style="font-size:1.1em">{}</b>{}</div>'.format(
+                '<div class="ra-head">{}<b class="ra-jp" style="font-size:calc(1.1em * var(--ra-jp-scale, 1.05));">{}</b>{}</div>'.format(
                     toggle_html, head_jp, head_en
                 )
             )
             if clause_en:
                 out.append(
-                    '<div style="margin-top:2px;font-size:.88em;opacity:.75;">{}{} → {}</div>'.format(
+                    '<div class="ra-head" style="margin-top:2px;font-size:calc(0.88em * var(--ra-header-scale, 1));opacity:.75;">'
+                    '{}<span class="ra-jp" style="font-size:calc(1em * var(--ra-jp-scale, 1.05));">{}</span> → <span class="ra-trans">{}</span></div>'.format(
                         _LABEL.format("context"),
                         _ruby_align_cards(clause, cards),
                         html.escape(clause_en),
@@ -4533,9 +4728,13 @@ class MyCishu(cishubase):
                 )
         else:
             head_jp = _ruby_align_cards(clause, cards)
-            head_en = " → <b>{}</b>".format(html.escape(clause_en)) if clause_en else ""
+            head_en = (
+                ' → <b class="ra-trans">{}</b>'.format(html.escape(clause_en))
+                if clause_en
+                else ""
+            )
             out.append(
-                "<div>{}{}{}{}</div>".format(
+                '<div class="ra-head">{}{}<span class="ra-jp" style="font-size:calc(1em * var(--ra-jp-scale, 1.05));">{}</span>{}</div>'.format(
                     toggle_html, _LABEL.format("context"), head_jp, head_en
                 )
             )
@@ -4641,11 +4840,6 @@ class MyCishu(cishubase):
             "applyW(r,next);"
             "};"
             "applyW(root,localStorage.getItem('lunabare_writing')||base);"
-            # <~>
-            # Removes cross-row data-target hover highlighting (.bc-link-hi) that lit up a different
-            # card than the one under the pointer; direct .bc-row:hover CSS handles self-row hover cleanly.
-            # <~>
-            # delete the rows.forEach mouseenter/mouseleave bc-link-hi block below in Stage 2
             "})();"
             "</script>"
         )
