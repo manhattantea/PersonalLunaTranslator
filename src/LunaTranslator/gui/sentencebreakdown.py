@@ -1271,12 +1271,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
             "var cx=Math.max(0,Math.min(maxX,_sbDragPt.x)),cy=Math.max(0,Math.min(maxY,_sbDragPt.y));"
             "var hit=document.elementFromPoint(cx,cy);"
-            # <~>
-            # Keeps per-token mirrored hover synced to the single card or header token
-            # directly under the pointer during card drags and stationary auto-scroll,
-            # without mirroring the dragged selection range onto the sentence header.
-            # <~>
-            # call _sbSyncHoverAtPoint(cx, cy) so hover tracks the hovered element independently of range selection
+            "_sbSyncHoverAtPoint(cx,cy);"
             "var crd=hit&&hit.closest?hit.closest('.sb-tcard'):null;"
             "if(crd&&parseInt(crd.dataset.sidx,10)===_sbCardDrag.sIdx){"
             "sbCardRangeEnter(_sbCardDrag.sIdx,parseInt(crd.dataset.cidx,10));return;}"
@@ -1339,21 +1334,16 @@ class SentenceBreakdownWindow(closeashidewindow):
             "var p=sc.split('-'),si=parseInt(p[1],10),bi=parseInt(p[2],10);"
             "if(si===_sbBlockSel.sIdx&&bi>=_sbBlockSel.lo&&bi<=_sbBlockSel.hi){sbCopyText(_sbCombined);return;}}"
             "sbRangeClear();sbCopyText(fullText);}"
-            # <~>
-            # Keeps bidirectional per-token hover (.sb-mirror-hover) active across clicks,
-            # drags, and auto-scroll while avoiding redundant DOM churn on identical targets.
-            # Connects card/token mouseenter handlers, drag pointer sync, and hover-setting toggles.
-            # <~>
-            # declare _sbHoverKey = '' to cache the active mirrored hover key ('c:sIdx:cIdx' or 't:sc:tIdx')
+            "var _sbHoverKey='';"
             "function _sbClearMirrorHover(){"
-            # reset _sbHoverKey to ''
+            "_sbHoverKey='';"
             "document.querySelectorAll('.sb-tok-wrap.sb-mirror-hover,.sb-tcard-row.sb-mirror-hover').forEach(function(el){"
             "el.classList.remove('sb-mirror-hover');});}"
             "function sbCardHoverIn(sIdx,cIdx){"
-            # if document.body lacks class 'sb-card-hover'
-            # clear mirror hover and return (do not block on _sbCardDrag, _sbTokDrag, or _sbBlockDrag)
-            # build key 'c:' + sIdx + ':' + cIdx; if _sbHoverKey already matches key, return early
-            # clear prior mirror hover and set _sbHoverKey to key
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var key='c:'+sIdx+':'+cIdx;"
+            "if(_sbHoverKey===key)return;"
+            "_sbClearMirrorHover();_sbHoverKey=key;"
             "var row=document.querySelector('.sb-tcard-row[data-sidx=\"'+sIdx+'\"][data-cidx=\"'+cIdx+'\"]');"
             "var raw=row&&row.dataset.tidxs?row.dataset.tidxs:'';"
             "if(!raw)return;"
@@ -1364,30 +1354,26 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(tok)tok.classList.add('sb-mirror-hover');}}"
             "function sbCardHoverOut(){_sbClearMirrorHover();}"
             "function sbTokHoverIn(sc,tIdx){"
-            # if document.body lacks class 'sb-card-hover'
-            # clear mirror hover and return (do not block on _sbCardDrag, _sbTokDrag, or _sbBlockDrag)
-            # build key 't:' + sc + ':' + tIdx; if _sbHoverKey already matches key, return early
-            # clear prior mirror hover and set _sbHoverKey to key
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var key='t:'+sc+':'+tIdx;"
+            "if(_sbHoverKey===key)return;"
+            "_sbClearMirrorHover();_sbHoverKey=key;"
             "if(!sc||sc.indexOf('s-')!==0)return;"
             "var sIdx=sc.slice(2),needle=String(tIdx);"
             "document.querySelectorAll('.sb-tcard-row[data-sidx=\"'+sIdx+'\"]').forEach(function(row){"
             "var raw=row.dataset.tidxs||'';"
             "if(raw&&raw.split(',').indexOf(needle)!==-1)row.classList.add('sb-mirror-hover');});}"
             "function sbTokHoverOut(){_sbClearMirrorHover();}"
-            # <~>
-            # Resolves the single card row or header token at viewport coordinates (x, y)
-            # so active card drags, auto-scroll frames, and mouseup release always reflect the true hovered token.
-            # <~>
-            # define function _sbSyncHoverAtPoint(x, y):
-            # if document.body lacks class 'sb-card-hover'
-            # clear mirror hover and return
-            # clamp x to [0, window.innerWidth - 1] and y to [0, window.innerHeight - 1]
-            # query hit = document.elementFromPoint(cx, cy)
-            # if hit is inside '.sb-tcard-row' (covers both card body and left rail)
-            # call sbCardHoverIn(parseInt(row.dataset.sidx, 10), parseInt(row.dataset.cidx, 10)) and return
-            # if hit is inside '.sb-tok-wrap'
-            # call sbTokHoverIn(tok.dataset.scope, parseInt(tok.dataset.tidx, 10)) and return
-            # otherwise call _sbClearMirrorHover() so empty space or gaps never retain stale hover
+            "function _sbSyncHoverAtPoint(x,y){"
+            "if(!document.body.classList.contains('sb-card-hover')){_sbClearMirrorHover();return;}"
+            "var maxX=Math.max(0,(window.innerWidth||1)-1),maxY=Math.max(0,(window.innerHeight||1)-1);"
+            "var cx=Math.max(0,Math.min(maxX,x)),cy=Math.max(0,Math.min(maxY,y));"
+            "var hit=document.elementFromPoint(cx,cy);"
+            "var row=hit&&hit.closest?hit.closest('.sb-tcard-row'):null;"
+            "if(row){sbCardHoverIn(parseInt(row.dataset.sidx,10),parseInt(row.dataset.cidx,10));return;}"
+            "var tok=hit&&hit.closest?hit.closest('.sb-tok-wrap'):null;"
+            "if(tok){sbTokHoverIn(tok.dataset.scope,parseInt(tok.dataset.tidx,10));return;}"
+            "_sbClearMirrorHover();}"
             "function _sbPaintCardRange(sIdx,lo,hi){"
             "_sbClearClasses();"
             "_sbCards(sIdx).forEach(function(el){var i=parseInt(el.dataset.cidx,10);"
@@ -1416,8 +1402,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "if(ev.button!==0)return;"
             "if(ev.target&&ev.target.closest('.sb-conj-btn,button,a'))return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # keep per-token hover active on the clicked/dragged card instead of clearing it on mousedown
-            # call sbCardHoverIn(sIdx, cIdx)
+            "sbCardHoverIn(sIdx,cIdx);"
             "_sbClearNativeSelAndFocus();"
             "document.body.classList.add('sb-dragging');"
             "_sbDragPt={x:ev.clientX,y:ev.clientY};"
@@ -1457,8 +1442,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "function sbTokRangeDown(ev,sc,tIdx){"
             "if(ev.button!==0)return;"
             "ev.preventDefault();ev.stopPropagation();"
-            # keep per-token hover active on the clicked/dragged header token instead of clearing it on mousedown
-            # call sbTokHoverIn(sc, tIdx)
+            "sbTokHoverIn(sc,tIdx);"
             "_sbClearNativeSelAndFocus();"
             "if(_sbTokSel&&_sbTokSel.sc===sc&&_sbTokSel.lo<_sbTokSel.hi&&(tIdx===_sbTokSel.lo||tIdx===_sbTokSel.hi)){"
             "var opp=(tIdx===_sbTokSel.lo)?_sbTokSel.hi:_sbTokSel.lo;"
@@ -1505,11 +1489,7 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.body.classList.remove('sb-dragging');"
             "_sbCommitBlockSelection(sIdx,bIdx,bIdx);}"
             "function _sbFinishDrag(){"
-            # <~>
-            # Re-syncs per-token hover to the final pointer position on drag release so releasing
-            # over a card keeps its header token hovered while releasing over empty space clears hover.
-            # <~>
-            # capture lastPt = _sbDragPt before resetting _sbDragPt to null
+            "var lastPt=_sbDragPt;"
             "_sbStopAutoScroll();_sbDragPt=null;"
             "document.body.classList.remove('sb-dragging');"
             "if(_sbTokDrag){var d=_sbTokDrag;_sbTokDrag=null;"
@@ -1523,11 +1503,11 @@ class SentenceBreakdownWindow(closeashidewindow):
             "_sbCommitTokSelection(d.sc,lo,hi);return;}"
             "if(_sbCardDrag){var c=_sbCardDrag;_sbCardDrag=null;"
             "if(c.isResize&&!c.moved){_sbCommitCardSelection(c.sIdx,c.end,c.end);"
-            # if lastPt exists, call _sbSyncHoverAtPoint(lastPt.x, lastPt.y) before returning
+            "if(lastPt)_sbSyncHoverAtPoint(lastPt.x,lastPt.y);"
             "return;}"
             "var clo=Math.min(c.anchor,c.end),chi=Math.max(c.anchor,c.end);"
             "_sbCommitCardSelection(c.sIdx,clo,chi);"
-            # if lastPt exists, call _sbSyncHoverAtPoint(lastPt.x, lastPt.y) before returning
+            "if(lastPt)_sbSyncHoverAtPoint(lastPt.x,lastPt.y);"
             "return;}"
             "if(_sbBlockDrag){var b=_sbBlockDrag;_sbBlockDrag=null;"
             "if(b.isResize&&!b.moved){_sbCommitBlockSelection(b.sIdx,b.end,b.end);return;}"
@@ -1547,8 +1527,8 @@ class SentenceBreakdownWindow(closeashidewindow):
             "document.addEventListener('dragstart',function(ev){"
             "if(_sbBlockDrag||_sbTokDrag||_sbCardDrag)ev.preventDefault();});"
             "window.addEventListener('mouseup',_sbFinishDrag);"
-            # run _sbFinishDrag() before _sbClearMirrorHover() on window blur so blur never re-applies hover
-            "window.addEventListener('blur',function(){_sbClearMirrorHover();_sbFinishDrag();});"
+            # Finish drag before clearing mirror hover so blur never re-applies hover at the last pointer position
+            "window.addEventListener('blur',function(){_sbFinishDrag();_sbClearMirrorHover();});"
             "document.addEventListener('mouseleave',_sbClearMirrorHover);"
             "document.addEventListener('mousedown',function(ev){"
             "if(ev.button!==0)return;"
