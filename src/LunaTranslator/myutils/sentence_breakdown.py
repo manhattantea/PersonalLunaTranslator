@@ -269,10 +269,38 @@ def _contains_kanji(text: str) -> bool:
     return False
 
 
+# <~>
+# Formats kanji-run-only furigana HTML for a single token so okurigana never sits under
+# ruby tags (e.g. 持っ -> <ruby>持<rt>も</rt></ruby>っ instead of <ruby>持っ<rt>もっ</rt></ruby>),
+# matching readingaid._ruby_html across the sentence header and token cards.
+# <~>
+def _token_kanji_ruby_html(word: str, reading: str) -> str:
+    # strip reading; if empty, equals word, or word has no kanji, return html-escaped word
+    # split word into alternating [run_text, is_kanji] runs using _contains_kanji
+    # count kanji runs; if <= 8:
+    # build regex pattern where kanji runs match "(.+?)" and non-kanji runs match literal hiragana-normalized run_text
+    # run fullmatch against hiragana-normalized reading
+    # if matched:
+    # emit <ruby>escaped_kanji<rt>escaped_reading_slice</rt></ruby> for kanji runs and escaped_text for kana runs
+    # return joined HTML
+    # fallback: return <ruby>escaped_word<rt>escaped_reading</rt></ruby>
+    pass
+
+
 def make_ruby_html(tokens: List[WordSegResult]) -> str:
     if not tokens:
         return ""
     kana_only_mode = globalconfig.get("hira_vis_type", 0) in (0, 1)
+    # <~>
+    # Uses kanji-run-only ruby alignment in hiragana/katakana modes so sentence-header
+    # furigana matches token-card and Ichimoe Sentence Context furigana without okurigana drift.
+    # Falls back to MecabBase.makerubyhtml for romaji mode (hira_vis_type == 2).
+    # <~>
+    # if kana_only_mode:
+    # convert each token's kana via castkata2hira (mode 0) or casthira2kata (mode 1)
+    # for tokens with kanji and non-empty visible kana, render via _token_kanji_ruby_html(word, target_kana)
+    # for kana-only / hidden-kana tokens, emit html-escaped token word
+    # return joined HTML (or "" if no token produced ruby)
     # Clone because MecabBase.parseastarget mutates .kana and .hidekana in place
     cloned = [
         WordSegResult(
@@ -851,6 +879,22 @@ def _sync_sentence_tokens_with_cards(
     if not card_readings:
         return tokens
 
+    # <~>
+    # Extends reading synchronization beyond exact 1-to-1 spans to also align conjugated
+    # or compound ichi.moe TokenCards that cover multiple MeCab tokens (e.g. 持っ + て + い + ます).
+    # When a card span covers exactly one kanji-bearing MeCab token plus surrounding pure-kana tokens,
+    # strips the known kana prefix and suffix from the card's surface_reading to derive the kanji token's reading.
+    # <~>
+    # build card_spans list of (c_start, c_end, surface_reading) in forward order
+    # for each (c_start, c_end, card_rd) in card_spans:
+    # skip if (c_start, c_end) already matches a single token span directly
+    # collect all (t_idx, tok, span) overlapping (c_start, c_end)
+    # verify exact coverage: first span starts at c_start, last span ends at c_end, contiguous total length == c_end - c_start
+    # find kanji-bearing tokens in this group; proceed only when exactly 1 token contains kanji
+    # concatenate hiragana-normalized prefix from tokens before it and suffix from tokens after it
+    # verify hiragana-normalized card_rd starts with prefix and ends with suffix with non-empty middle slice
+    # slice card_rd[len(prefix) : len(card_rd) - len(suffix)] and store it in card_readings[kanji_tok_span]
+
     updated: List[WordSegResult] = []
     for tok, span in zip(tokens, tok_spans):
         if span is not None and _contains_kanji(tok.word) and span in card_readings:
@@ -931,6 +975,11 @@ def build_ichimoe_token_cards(
 
         merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
         for c in merged_cards:
+            # <~>
+            # Isolates per-card construction errors so one malformed ichi.moe card
+            # never aborts the entire sentence or blanks out the Sentence Breakdown window.
+            # <~>
+            # wrap single-card extraction and TokenCard append in try/except Exception: print_exc() and continue
             surface = (c.get("surface") or "").strip()
             if not surface or _is_symbol_or_punct_only(surface):
                 continue
@@ -1160,6 +1209,12 @@ def analyze_hooked_text(
         subclauses = _split_subclauses(sentence)
 
         if token_mode:
+            # <~>
+            # Guards each sentence's ichi.moe refinement so an unexpected parser error in one
+            # sentence falls back to its local MeCab cards with loading=False instead of failing all sentences.
+            # <~>
+            # wrap build_ichimoe_token_cards + _sync_sentence_tokens_with_cards + make_ruby_html in try/except:
+            # on exception: print_exc(), keep existing local token_cards for breakdowns[s_idx], mark each tc.loading = False
             breakdowns[s_idx].token_cards = build_ichimoe_token_cards(
                 subclauses, internal, sentence_tokens[s_idx], sentence=sentence
             )

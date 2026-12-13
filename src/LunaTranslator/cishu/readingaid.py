@@ -26,6 +26,17 @@ from myutils import jp_conjugator
 FONT_SIZE = 14  # Default base font size in px (10–28)
 LINE_HEIGHT = 1.5  # Default line spacing multiplier (1.0–2.5)
 SHOW_FONT_BUTTONS = True  # Show tiny A- / A+ size buttons in the top-right of the popup
+# <~>
+# Default per-element font-scale multipliers for Ichimoe Sentence Context, matching
+# new config.json args under cishu.readingaid.args so users can size Japanese text,
+# furigana, glosses, translations, and headers independently instead of a flat resize.
+# <~>
+# define default scale constants:
+# FONT_JP_SCALE = 1.05 (range 0.50..2.50, Japanese word / piece column)
+# FONT_RUBY_SCALE = 0.60 (range 0.30..1.50, furigana ruby text)
+# FONT_GLOSS_SCALE = 1.00 (range 0.50..2.50, middle piece glosses)
+# FONT_TRANS_SCALE = 1.00 (range 0.50..2.50, right combined translation & header translation)
+# FONT_HEADER_SCALE = 1.00 (range 0.50..2.50, top context / selection header line)
 AUDIO_PLAYS_CONTEXT = False
 PREFETCH_SENTENCE = (
     True  # Pre-fetch active sentence clauses into _clause_cache in background
@@ -1241,6 +1252,22 @@ def _role(rows, i, spans):
     return "content"
 
 
+# <~>
+# Detects and strips pure ellipsis/dot sequences (e.g. "……", "......", "・・・", "‥") so
+# Ichimoe Sentence Context never parses decorative dots into breakdown rows or vertical Tategaki columns.
+# <~>
+def _is_ellipsis_or_dots(text: str) -> bool:
+    # strip whitespace; return False if empty
+    # return True if every character is in ellipsis/dot set ("…", "⋯", "‥", ".", "・", "･", "｡") or whitespace
+    pass
+
+
+def _strip_dots_from_gap(text: str) -> str:
+    # remove runs of ellipsis/dot characters ("…", "⋯", "‥", ".", "・", "･") from non-card gap text
+    # return stripped result (empty string if only dots/spaces remained)
+    pass
+
+
 def _split_rows(clause, cards):
     rows = []
     cursor = 0
@@ -1248,14 +1275,17 @@ def _split_rows(clause, cards):
         surface = card.get("surface") or ""
         if not surface:
             continue
+        # if _is_ellipsis_or_dots(surface): skip pure dot/ellipsis card without emitting a row
         found = clause.find(surface, cursor)
         if found < 0:
             continue
         if cursor < found:
+            # skip appending gap row when _is_ellipsis_or_dots(clause[cursor:found]) is True
             rows.append(_Row(cursor, found, clause[cursor:found]))
         rows.append(_Row(found, found + len(surface), surface, card=card, card_idx=idx))
         cursor = found + len(surface)
     if cursor < len(clause):
+        # skip appending trailing gap row when _is_ellipsis_or_dots(clause[cursor:]) is True
         rows.append(_Row(cursor, len(clause), clause[cursor:]))
     return rows
 
@@ -1674,6 +1704,7 @@ def _pieces(clause, rows):
         row = rows[i]
         if row.card is None:
             stripped = row.surface.strip()
+            # if _is_ellipsis_or_dots(stripped): advance i and skip without attaching to pieces or pending_gaps
             if pieces and stripped and all(ch in _TRAILING_ATTACH for ch in stripped):
                 pieces[-1].rows.append(i)
             else:
@@ -2840,14 +2871,34 @@ def _parse_cards(page):
 # The dictionary
 # --------------------------------------------------------------------------- #
 _LABEL = '<span style="opacity:.55;font-size:.82em;display:inline-block;min-width:4.2em;">{} </span>'
+# <~>
+# Upgrades the top-right font control bar in Ichimoe Sentence Context to include an inline
+# "Aa" individual size settings popover alongside A- / A+, driving CSS variables on .lunabare
+# (--ra-fs, --ra-jp-scale, --ra-ruby-scale, --ra-gloss-scale, --ra-trans-scale, --ra-header-scale).
+# Keeps the outer float-right span + script structure compatible with _STRIP_FONT_CTL_RE in sentencebreakdown.py.
+# <~>
 _FONT_CTL = (
     '<span style="float:right;user-select:none;font-size:11px;opacity:.55;">'
+    # render compact "Aa" button toggling the inline size settings popover (located top-right below the button bar)
+    # render existing A- and A+ quick base-size buttons
+    # inside the popover (initially hidden, anchored right, solid theme-aware surface with subtle border and z-index 50):
+    # 6 rows with label + "-" button + current value readout + "+" button:
+    # Base (px): --ra-fs (10..28, step 1)
+    # Japanese: --ra-jp-scale (0.50..2.50, step 0.05)
+    # Furigana: --ra-ruby-scale (0.30..1.50, step 0.05)
+    # Gloss: --ra-gloss-scale (0.50..2.50, step 0.05)
+    # Translation: --ra-trans-scale (0.50..2.50, step 0.05)
+    # Header: --ra-header-scale (0.50..2.50, step 0.05)
+    # bottom row with "Reset" button restoring all values to data-base-* defaults from config.json
     '<a href="javascript:void(0)" onclick="lunabareAdj(-1)" '
     'style="color:inherit;text-decoration:none;padding:0 4px;" title="Smaller font">A-</a>'
     '<a href="javascript:void(0)" onclick="lunabareAdj(1)" '
     'style="color:inherit;text-decoration:none;padding:0 4px;" title="Larger font">A+</a>'
     "</span>"
     "<script>"
+    # load/save per-element overrides in localStorage keyed by "lunabare_sizes_v1" (resetting when base config defaults change)
+    # apply all 6 CSS custom properties onto .lunabare element (and update popover readouts)
+    # close popover on outside click or Escape key
     "function lunabareApply(d){"
     "var el=document.querySelector('.lunabare');if(!el)return;"
     "var base=parseInt(el.getAttribute('data-base-fs'))||14;"
@@ -2863,6 +2914,7 @@ _FONT_CTL = (
 )
 
 
+# update _RT_STYLE to use var(--ra-ruby-scale, 0.6) so furigana scales independently of Japanese base text
 _RT_STYLE = "font-size:.6em;opacity:.8;"
 
 
@@ -2970,8 +3022,15 @@ def _wrap_open(
     font_size=FONT_SIZE,
     line_height=LINE_HEIGHT,
     show_font_buttons=SHOW_FONT_BUTTONS,
+    jp_scale=1.05,
+    ruby_scale=0.60,
+    gloss_scale=1.00,
+    trans_scale=1.00,
+    header_scale=1.00,
 ):
     ctl = _FONT_CTL if show_font_buttons else ""
+    # seed CSS custom properties (--ra-fs, --ra-jp-scale, --ra-ruby-scale, --ra-gloss-scale, --ra-trans-scale, --ra-header-scale)
+    # and matching data-base-* attributes on .lunabare so inline Aa popover and config.json stay in sync
     return (
         '<div class="lunabare" data-base-fs="{fs}" '
         'style="padding:6px 8px;font-size:{fs}px;line-height:{lh};">{ctl}'
@@ -3014,6 +3073,7 @@ class MyCishu(cishubase):
                 return max(1.0, min(2.5, float(raw)))
             except (TypeError, ValueError):
                 return default
+        # clamp float scale keys: font_ruby_scale in [0.30, 1.50]; font_jp_scale, font_gloss_scale, font_trans_scale, font_header_scale in [0.50, 2.50]
         if isinstance(default, bool):
             return bool(raw)
         return raw
@@ -4225,6 +4285,7 @@ class MyCishu(cishubase):
             row = rows[ri]
             under = ri in focus_rows
             if row.card is None:
+                # clean dot/ellipsis sequences via _strip_dots_from_gap(row.surface) so stray dots never render in JP column
                 surf = row.surface
                 if not surf.strip():
                     continue
@@ -4328,6 +4389,15 @@ class MyCishu(cishubase):
             ".bc-bracket{{width:7px;align-self:stretch;margin:3px 0;border-right:1.5px solid rgba(128,128,128,.38);border-top:1.5px solid rgba(128,128,128,.3);border-bottom:1.5px solid rgba(128,128,128,.3);border-radius:0 4px 4px 0;flex-shrink:0;}}"
             ".bc-arrow{{opacity:.55;flex-shrink:0;font-size:.92em;}}"
             ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;}}"
+            # <~>
+            # Wires individual CSS font-size scales onto bridge columns and header elements
+            # so each part of Ichimoe Sentence Context resizes independently via --ra-*-scale.
+            # <~>
+            # apply font-size calc(1em * var(--ra-jp-scale, 1.05)) to .bc-p-jp and .bc-tategaki .bc-jp-tok
+            # apply font-size calc(0.94em * var(--ra-jp-scale, 1.05)) to .bc-piece-prt .bc-p-jp
+            # apply font-size calc(1em * var(--ra-gloss-scale, 1)) to .bc-p-en (and 0.92em * var(--ra-gloss-scale, 1) for particle glosses)
+            # apply font-size calc(1em * var(--ra-trans-scale, 1)) to .bc-merged-en and header translation spans
+            # apply font-size calc(1em * var(--ra-header-scale, 1)) to top header / context line wrappers
             ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:4px;}}"
             ".bc-tategaki .bc-row{{display:flex;align-items:stretch;gap:10px;padding:6px 4px;}}"
             ".bc-tategaki .bc-tate-head{{display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 auto;min-width:3.4em;padding-right:8px;border-right:1px solid rgba(128,128,128,.16);}}"
