@@ -1251,6 +1251,11 @@
 			"args": {
 				"font_size": 14,
 				"line_height": 1.5,
+				"font_jp_scale": 1.05,
+				"font_ruby_scale": 0.6,
+				"font_gloss_scale": 1.0,
+				"font_trans_scale": 1.0,
+				"font_header_scale": 1.0,
 				"show_font_buttons": true,
 				"audio_plays_context": false,
 				"prefetch_sentence": true,
@@ -1269,6 +1274,41 @@
 					"min": 1.0,
 					"max": 2.5,
 					"step": 0.1
+				},
+				"font_jp_scale": {
+					"type": "spin",
+					"name": "Japanese Font Scale",
+					"min": 0.5,
+					"max": 2.5,
+					"step": 0.05
+				},
+				"font_ruby_scale": {
+					"type": "spin",
+					"name": "Furigana (Ruby) Scale",
+					"min": 0.3,
+					"max": 1.5,
+					"step": 0.05
+				},
+				"font_gloss_scale": {
+					"type": "spin",
+					"name": "Gloss Font Scale",
+					"min": 0.5,
+					"max": 2.5,
+					"step": 0.05
+				},
+				"font_trans_scale": {
+					"type": "spin",
+					"name": "Translation Font Scale",
+					"min": 0.5,
+					"max": 2.5,
+					"step": 0.05
+				},
+				"font_header_scale": {
+					"type": "spin",
+					"name": "Header Font Scale",
+					"min": 0.5,
+					"max": 2.5,
+					"step": 0.05
 				},
 				"show_font_buttons": {
 					"type": "switch",

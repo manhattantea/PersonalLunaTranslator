@@ -2752,14 +2752,87 @@ def _select_best_alt(pairs, preferred_reading=None):
     return c
 
 
+# <~>
+# Repairs ichi.moe character-name splits and honorific-suffix mis-conjugations (e.g. 志貴くん
+# split into 志 "will" + 貴くん "貴い -> negative") using UniDic-MeCab proper-noun and suffix
+# boundaries before homograph disambiguation runs. Benefits both Sentence Breakdown and
+# Ichimoe Sentence Context because both share _reconcile_cards_with_mecab.
+# <~>
+_HONORIFIC_GLOSS = {
+    "くん": "-kun (familiar honorific suffix)",
+    "君": "-kun (familiar honorific suffix)",
+    "ちゃん": "-chan (affectionate honorific suffix)",
+    "さん": "-san (polite honorific suffix)",
+    "さま": "-sama (respectful honorific suffix)",
+    "様": "-sama (respectful honorific suffix)",
+    "どの": "-dono (formal honorific suffix)",
+    "殿": "-dono (formal honorific suffix)",
+    "氏": "-shi (Mr./Ms. suffix)",
+    "たん": "-tan (affectionate honorific suffix)",
+    "ちん": "-chin (affectionate honorific suffix)",
+}
+
+
+def _is_mecab_proper_noun(tok) -> bool:
+    # return True if getattr(tok, "wordclass", "") == "名詞" and "固有名詞" in (getattr(tok, "info", None) or ())
+    return False
+
+
+def _is_mecab_honorific(tok) -> bool:
+    # return True if getattr(tok, "word", "") in _HONORIFIC_GLOSS and getattr(tok, "wordclass", "") in ("接尾辞", "名詞")
+    return False
+
+
+def _make_mecab_synthetic_card(tok, part_idx: int) -> dict:
+    # build standard ichi.moe card dict matching _parse_cards shape:
+    # surface=tok.word, reading=_to_hira((tok.kana or tok.word).strip()), base=tok.prototype or tok.word,
+    # conj=[], suffix="", parts=[], alts=[], has_alt_readings=False, part=part_idx
+    # if _is_mecab_honorific(tok):
+    # senses=[{"pos": "[suf]", "note": "", "gloss": _HONORIFIC_GLOSS[tok.word]}]
+    # else if _is_mecab_proper_noun(tok):
+    # pick gloss: "person name" if "人名" in info else ("place name" if "地名" in info else "proper name")
+    # senses=[{"pos": "[n]", "note": "", "gloss": gloss}]
+    # else:
+    # senses=[] (minimal fallback card when recovering a split name stem before an honorific)
+    return {}
+
+
+def _repair_proper_noun_and_honorific_splits(clause, cards, tok_spans):
+    # compute forward char spans (c_idx, c_start, c_end) for each card in cards against clause
+    # mark violated card indices (set of c_idx):
+    #   Rule 1 (proper-noun boundary cut): for each (ts, te, tok) in tok_spans where _is_mecab_proper_noun(tok) and len(tok.word) >= 2:
+    #     find all cards overlapping (ts, te)
+    #     if any overlapping card starts strictly inside (ts, te) or ends strictly inside (ts, te):
+    #       add all overlapping card indices to violated
+    #   Rule 2 (honorific swallowed into bogus conjugation or proper-noun tail): for each (ts, te, tok) in tok_spans where _is_mecab_honorific(tok):
+    #     find card (c_idx, cs, ce) where cs < ts and ce == te
+    #     if found and (card has non-empty conj OR any tok in tok_spans overlapping [cs, ts) is _is_mecab_proper_noun):
+    #       add c_idx to violated
+    # if violated is empty, return cards unchanged
+
+    # merge contiguous violated card indices into [lo_c, hi_c] clusters
+    # for each cluster [lo_c, hi_c] spanning [cluster_start, cluster_end):
+    # collect all (ts, te, tok) in tok_spans overlapping [cluster_start, cluster_end)
+    # verify exact contiguous coverage (first ts == cluster_start, last te == cluster_end, sum(te-ts) == cluster_end - cluster_start)
+    # if exact coverage fails: keep original cards[lo_c : hi_c + 1] untouched
+    # else: for each (ts, te, tok) in covered MeCab tokens:
+    # if an original card in cards[lo_c : hi_c + 1] matches exact span (ts, te) AND is neither violated-proper-noun nor bogus-conj honorific:
+    # keep that original card
+    # else: emit _make_mecab_synthetic_card(tok, part_idx=cards[lo_c].get("part", 0))
+    # return repaired card list
+    return cards
+
+
 def _reconcile_cards_with_mecab(clause, cards, mecab_tokens=None):
     if not clause or not cards:
         return cards
-    if not any(
-        c.get("has_alt_readings") and len(c.get("alts") or ()) > 1 for c in cards
-    ):
-        return cards
 
+    # <~>
+    # Always loads UniDic-MeCab tokens (instead of skipping when no homograph alternatives exist)
+    # so Phase A can repair split proper nouns and honorific mis-conjugations before Phase B
+    # disambiguates homograph readings.
+    # <~>
+    # remove the early-return gate that skipped reconciliation when no card had has_alt_readings
     if mecab_tokens is None:
         try:
             import gobject
@@ -2785,6 +2858,10 @@ def _reconcile_cards_with_mecab(clause, cards, mecab_tokens=None):
             end = idx + len(w)
             tok_spans.append((idx, end, tok))
             pos = end
+
+    # Phase A: repair split proper nouns and swallowed honorific suffixes before homograph matching
+    # cards = _repair_proper_noun_and_honorific_splits(clause, cards, tok_spans)
+    # if not any(c.get("has_alt_readings") and len(c.get("alts") or ()) > 1 for c in cards): return cards
 
     reconciled = []
     cursor = 0
@@ -2881,7 +2958,8 @@ _FONT_CTL = (
     '<span style="float:right;user-select:none;font-size:11px;opacity:.55;">'
     # render compact "Aa" button toggling the inline size settings popover (located top-right below the button bar)
     # render existing A- and A+ quick base-size buttons
-    # inside the popover (initially hidden, anchored right, solid theme-aware surface with subtle border and z-index 50):
+    # inside the popover (initially hidden, anchored top-right below button bar, solid theme-aware surface via light/dark CSS and z-index 50):
+    # IMPORTANT: use zero nested <span> tags inside this outer <span> (use <div>, <a>, <b>) so _STRIP_FONT_CTL_RE in sentencebreakdown.py cleanly strips the whole bar in classic phrase blocks
     # 6 rows with label + "-" button + current value readout + "+" button:
     # Base (px): --ra-fs (10..28, step 1)
     # Japanese: --ra-jp-scale (0.50..2.50, step 0.05)
@@ -3093,6 +3171,7 @@ class MyCishu(cishubase):
             return AUDIO_PLAYS_CONTEXT
 
     def _wrap_open(self):
+        # pass all 5 clamped per-element font scales (font_jp_scale, font_ruby_scale, font_gloss_scale, font_trans_scale, font_header_scale) from self._opt(...) to _wrap_open
         return _wrap_open(
             font_size=self._opt("font_size", FONT_SIZE),
             line_height=self._opt("line_height", LINE_HEIGHT),
@@ -3107,6 +3186,7 @@ class MyCishu(cishubase):
         if spoken:
             self._last_context_text = spoken
             self._set_audio_target(word, sentence, spoken, offset=offset)
+        # include the 5 font_*_scale self._opt(...) values in the cache key tuple alongside font_size/line_height
         return (
             word,
             sentence,
@@ -4187,6 +4267,16 @@ class MyCishu(cishubase):
         tr = self._translate([context_text] if context_text else [])
         self._remember_tts(word, sentence, context_text or p, offset=offset)
 
+        # <~>
+        # Wraps single-word, particle, and selection headers/glosses with .ra-head, .ra-jp,
+        # .ra-trans, and .ra-gloss so the "Aa" font-scale controls resize every readingaid view,
+        # not only multi-token bridge cards.
+        # <~>
+        # in _render_particle, _render_word, _render_selection, and _context_html:
+        # tag header wrapper div with class="ra-head" (font-size calc(1em * var(--ra-header-scale, 1))),
+        # main Japanese headword with class="ra-jp" (calc(1.15em * var(--ra-jp-scale, 1.05))),
+        # translation spans with class="ra-trans" (calc(1em * var(--ra-trans-scale, 1))),
+        # and gloss/means lines with class="ra-gloss" (calc(1em * var(--ra-gloss-scale, 1)))
         out = [self._wrap_open()]
         out.append(
             '<div><b style="font-size:1.15em">{}</b></div>'.format(html.escape(p))
@@ -4390,14 +4480,16 @@ class MyCishu(cishubase):
             ".bc-arrow{{opacity:.55;flex-shrink:0;font-size:.92em;}}"
             ".bc-merged-en{{font-weight:600;line-height:1.35;word-wrap:break-word;}}"
             # <~>
-            # Wires individual CSS font-size scales onto bridge columns and header elements
-            # so each part of Ichimoe Sentence Context resizes independently via --ra-*-scale.
+            # Wires individual CSS font-size scales onto bridge columns, header elements, and
+            # replaces the confusing cross-row target hover (.bc-link-hi) with a clean self-row
+            # hover highlight so hovering a card highlights that exact card.
             # <~>
             # apply font-size calc(1em * var(--ra-jp-scale, 1.05)) to .bc-p-jp and .bc-tategaki .bc-jp-tok
             # apply font-size calc(0.94em * var(--ra-jp-scale, 1.05)) to .bc-piece-prt .bc-p-jp
             # apply font-size calc(1em * var(--ra-gloss-scale, 1)) to .bc-p-en (and 0.92em * var(--ra-gloss-scale, 1) for particle glosses)
-            # apply font-size calc(1em * var(--ra-trans-scale, 1)) to .bc-merged-en and header translation spans
-            # apply font-size calc(1em * var(--ra-header-scale, 1)) to top header / context line wrappers
+            # apply font-size calc(1em * var(--ra-trans-scale, 1)) to .bc-merged-en and .ra-trans header translation spans
+            # apply font-size calc(1em * var(--ra-header-scale, 1)) to .ra-head top header / context line wrappers
+            # replace .bc-row.bc-link-hi with direct self-row hover: .bc-row:hover{background:rgba(128,128,128,.10);border-radius:4px;} and transition:background .1s on .bc-row
             ".bc-row.bc-link-hi{{background:rgba(128,128,128,.14);border-radius:4px;}}"
             ".bc-tategaki .bc-row{{display:flex;align-items:stretch;gap:10px;padding:6px 4px;}}"
             ".bc-tategaki .bc-tate-head{{display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 auto;min-width:3.4em;padding-right:8px;border-right:1px solid rgba(128,128,128,.16);}}"
@@ -4549,19 +4641,11 @@ class MyCishu(cishubase):
             "applyW(r,next);"
             "};"
             "applyW(root,localStorage.getItem('lunabare_writing')||base);"
-            "var rows=root.querySelectorAll('.bc-row');"
-            "rows.forEach(function(r){"
-            "r.addEventListener('mouseenter',function(){"
-            "var u=r.getAttribute('data-u');var t=r.getAttribute('data-target');"
-            "rows.forEach(function(o){"
-            "var ou=o.getAttribute('data-u');var ot=o.getAttribute('data-target');"
-            "if((t!==''&&ou===t)||(u!==''&&ot===u)){o.classList.add('bc-link-hi');}"
-            "});"
-            "});"
-            "r.addEventListener('mouseleave',function(){"
-            "rows.forEach(function(o){o.classList.remove('bc-link-hi');});"
-            "});"
-            "});"
+            # <~>
+            # Removes cross-row data-target hover highlighting (.bc-link-hi) that lit up a different
+            # card than the one under the pointer; direct .bc-row:hover CSS handles self-row hover cleanly.
+            # <~>
+            # delete the rows.forEach mouseenter/mouseleave bc-link-hi block below in Stage 2
             "})();"
             "</script>"
         )

@@ -503,18 +503,43 @@ def _align_tokens_to_spans(
     return aligned
 
 
+# <~>
+# Fetches ichi.moe cards for a subclause under _CISHU_LOCK and reconciles them against
+# UniDic-MeCab tokens (homograph readings + proper-noun/honorific split repair). Shared
+# by both vertical token cards and classic phrase blocks so both modes see identical cards.
+# <~>
+def _fetch_reconciled_cards(
+    sub_text: str,
+    cishu_internal,
+    sub_toks: List[WordSegResult],
+) -> list:
+    # guard: if cishu_internal lacks _cards, return []
+    # fetch cards = cishu_internal._cards(sub_text) inside _CISHU_LOCK (catch Exception -> print_exc, return [])
+    # if cards is empty, return []
+    # resolve _reconcile_cards_with_mecab from cishu_internal's module
+    # if callable and sub_toks is non-empty:
+    # call reconcile_fn(sub_text, cards, mecab_tokens=sub_toks) inside try/except (log on error, keep raw cards)
+    # return cards
+    return []
+
+
 def chunk_with_cishu_windows(
-    sentence: str, cishu_internal, mecab_tokens: List[WordSegResult]
+    sentence: str,
+    cishu_internal,
+    mecab_tokens: List[WordSegResult],
+    reconciled_cards: Optional[list] = None,
 ) -> List[Tuple[str, List[WordSegResult]]]:
     if not hasattr(cishu_internal, "_cards") or not hasattr(cishu_internal, "_window"):
         return chunk_with_mecab(sentence, mecab_tokens)
 
-    try:
-        with _CISHU_LOCK:
-            cards = cishu_internal._cards(sentence)
-    except Exception:
-        print_exc()
-        cards = []
+    # <~>
+    # Reuses pre-fetched reconciled cards when supplied by analyze_hooked_text (or fetches via
+    # _fetch_reconciled_cards) so classic phrase blocks benefit from MeCab homograph and
+    # character-name reconciliation instead of using raw un-reconciled ichi.moe cards.
+    # <~>
+    # if reconciled_cards is not None: use reconciled_cards directly
+    # else: fetch cards via _fetch_reconciled_cards(sentence, cishu_internal, mecab_tokens)
+    cards = reconciled_cards if reconciled_cards is not None else []
 
     if not cards:
         return chunk_with_mecab(sentence, mecab_tokens)
@@ -842,10 +867,19 @@ def _format_form_chain(c: dict, proto: str, conj_text_fn, base_fn) -> str:
 def _sync_sentence_tokens_with_cards(
     sentence: str,
     tokens: List[WordSegResult],
-    token_cards: List[TokenCard],
+    token_cards,
 ) -> List[WordSegResult]:
     if not sentence or not tokens or not token_cards:
         return tokens
+
+    # <~>
+    # Accepts both TokenCard objects (vertical mode) and reconciled ichi.moe card dicts
+    # (classic mode) by reading surface + reading uniformly so both modes share one
+    # contextual reading synchronization pass across sentence headers and phrase blocks.
+    # <~>
+    # helper: for each item in token_cards:
+    # if isinstance(item, dict): surf = item.get("surface") or "", sr = (item.get("reading") or "").strip()
+    # else: surf = item.surface or "", sr = (item.surface_reading or "").strip()
 
     tok_spans: List[Optional[Tuple[int, int]]] = []
     pos = 0
@@ -957,21 +991,10 @@ def build_ichimoe_token_cards(
 
     token_cards: List[TokenCard] = []
     for sub_text, sub_toks in sub_aligned:
-        try:
-            with _CISHU_LOCK:
-                cards = cishu_internal._cards(sub_text)
-        except Exception:
-            print_exc()
-            cards = []
-
+        # fetch and reconcile ichi.moe cards via shared _fetch_reconciled_cards(sub_text, cishu_internal, sub_toks)
+        cards = _fetch_reconciled_cards(sub_text, cishu_internal, sub_toks)
         if not cards:
             continue
-
-        if callable(reconcile_fn) and sub_toks:
-            try:
-                cards = reconcile_fn(sub_text, cards, mecab_tokens=sub_toks)
-            except Exception:
-                print_exc()
 
         merged_cards = _merge_stacked_ichimoe_cards(cards, is_particle_fn)
         for c in merged_cards:
@@ -1227,10 +1250,26 @@ def analyze_hooked_text(
                 on_progress(_snapshot(breakdowns), "progress")
             continue
 
+        # <~>
+        # Runs the same reconciled-card fetch and sentence/block token reading sync in classic
+        # phrase-block mode as in vertical token-card mode so header furigana, block-title furigana,
+        # and character-name boundaries stay identical regardless of the beta toggle.
+        # <~>
         refined_blocks: List[PhraseBlock] = []
         sub_aligned_tokens = _align_tokens_to_spans(
             sentence, subclauses, sentence_tokens[s_idx]
         )
+        # collect all_reconciled_cards across subclauses for sentence-header reading sync
+        # for each (sub_text, sub_toks) in sub_aligned_tokens:
+        # check cancel_event
+        # cards = _fetch_reconciled_cards(sub_text, internal, sub_toks)
+        # extend all_reconciled_cards with cards
+        # synced_sub_toks = _sync_sentence_tokens_with_cards(sub_text, sub_toks, cards)
+        # chunks = chunk_with_cishu_windows(sub_text, internal, synced_sub_toks, reconciled_cards=cards)
+        # append PhraseBlock(text=b_text, sentence=sub_text, tokens=b_toks, ruby_html=make_ruby_html(b_toks), loading=True)
+        # if all_reconciled_cards is non-empty:
+        # synced_sent_toks = _sync_sentence_tokens_with_cards(sentence, sentence_tokens[s_idx], all_reconciled_cards)
+        # update breakdowns[s_idx].tokens = synced_sent_toks and breakdowns[s_idx].ruby_html = make_ruby_html(synced_sent_toks)
         for sub_text, sub_toks in sub_aligned_tokens:
             if cancel_event.is_set():
                 return breakdowns
